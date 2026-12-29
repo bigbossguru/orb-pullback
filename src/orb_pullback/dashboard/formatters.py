@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 from typing import Any
+
+_SESSION_ANNOTATION_SAMPLES = ("live", "forward", "history")
 
 
 def summarize_order(order: dict | None, *, in_position: bool = False) -> str:
@@ -30,6 +33,24 @@ def pick_live_chart_day(
     if saved_dates:
         return saved_dates[-1], True
     return None, False
+
+
+def select_session_day_annotation(
+    session_day: date | None,
+    loader: Callable[[str, date], dict | None],
+) -> dict | None:
+    """Annotation for the live session day only.
+
+    Tries samples live, then forward, then history. A chart fallback day is never
+    queried. Missing session date or annotation returns None.
+    """
+    if session_day is None:
+        return None
+    for sample in _SESSION_ANNOTATION_SAMPLES:
+        ann = loader(sample, session_day)
+        if ann:
+            return ann
+    return None
 
 
 def live_chart_caption(plotted: date, session_day: date | None, *, fallback: bool) -> str:

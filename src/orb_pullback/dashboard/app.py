@@ -23,6 +23,7 @@ from orb_pullback.dashboard.formatters import (
     live_chart_caption,
     pick_live_chart_day,
     review_row,
+    select_session_day_annotation,
     summarize_order,
     summarize_position,
 )
@@ -419,7 +420,10 @@ def _atr_filter_text(ann: dict | None) -> str:
 
 def _apply_trade_day_jump(jump_key: str, date_key: str, dates: list[date]) -> None:
     pick = st.session_state.get(jump_key)
-    if not pick or pick == "—":
+    if pick == "—":
+        st.session_state.pop(f"{jump_key}_missing", None)
+        return
+    if not pick:
         return
     jumped = date.fromisoformat(str(pick))
     if jumped in dates:
@@ -491,11 +495,11 @@ def _live_tab(cfg: dict) -> None:
         (
             '<div class="orb-panel">'
             "<strong>ORB-PULLBACK</strong> "
-            f'<span class="orb-muted">v{__version__}</span> '
+            f'<span class="orb-muted">v{html.escape(str(__version__))}</span> '
             '<span class="orb-up">LIVE</span> '
-            f'<span class="orb-muted">{instrument} paper</span> '
-            f"<code>{short_hash}</code> "
-            f'<span class="orb-muted">{delay}</span>'
+            f'<span class="orb-muted">{html.escape(instrument)} paper</span> '
+            f"<code>{html.escape(short_hash)}</code> "
+            f'<span class="orb-muted">{html.escape(delay)}</span>'
             "</div>"
         ),
         unsafe_allow_html=True,
@@ -556,14 +560,10 @@ def _live_tab(cfg: dict) -> None:
     dates = list_saved_dates(instrument, "5m")
     chart_day, chart_fallback = pick_live_chart_day(session_day, dates)
 
-    ann: dict = {}
-    if chart_day is not None:
-        ann = (
-            load_day_annotation(instrument, "live", chart_day)
-            or load_day_annotation(instrument, "forward", chart_day)
-            or load_day_annotation(instrument, "history", chart_day)
-            or {}
-        )
+    ann = select_session_day_annotation(
+        session_day,
+        lambda sample, day: load_day_annotation(instrument, sample, day),
+    ) or {}
 
     k1, k2, k3, k4, k5, k6 = st.columns(6)
     k1.metric("Status", status)

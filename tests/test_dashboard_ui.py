@@ -21,6 +21,7 @@ from orb_pullback.dashboard.formatters import (
     live_chart_caption,
     pick_live_chart_day,
     review_row,
+    select_session_day_annotation,
     summarize_order,
     summarize_position,
 )
@@ -196,6 +197,37 @@ def test_atr_filter_text_missing_and_values():
     assert _atr_filter_text({}) == "—"
     assert _atr_filter_text({"atr": 12.5, "day_filter_passed": True}) == "12.50 / pass"
     assert _atr_filter_text({"atr": None, "day_filter_passed": False}) == "— / fail"
+
+
+def test_atr_tile_prefers_session_day_annotation_over_chart_day():
+    session = date(2026, 12, 29)
+    chart = date(2026, 12, 26)
+    store = {
+        ("live", session): {"atr": 22.5, "day_filter_passed": True},
+        ("history", chart): {"atr": 9.0, "day_filter_passed": False},
+        ("forward", chart): {"atr": 8.0, "day_filter_passed": True},
+    }
+    asked: list[tuple[str, date]] = []
+
+    def loader(sample: str, day: date):
+        asked.append((sample, day))
+        return store.get((sample, day))
+
+    ann = select_session_day_annotation(session, loader)
+    assert _atr_filter_text(ann) == "22.50 / pass"
+    assert asked == [("live", session)]
+
+    asked.clear()
+    store.pop(("live", session))
+    store[("forward", session)] = {"atr": 15.0, "day_filter_passed": False}
+    store[("history", session)] = {"atr": 3.0, "day_filter_passed": True}
+    ann = select_session_day_annotation(session, loader)
+    assert _atr_filter_text(ann) == "15.00 / fail"
+    assert [sample for sample, _ in asked] == ["live", "forward"]
+    assert all(day == session for _, day in asked)
+
+    assert select_session_day_annotation(None, loader) is None
+    assert _atr_filter_text(select_session_day_annotation(date(2026, 1, 1), lambda _s, _d: None)) == "—"
 
 
 def _params_cfg() -> dict:
