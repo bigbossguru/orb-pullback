@@ -1,0 +1,126 @@
+"""Yahoo Finance market data loader (sole market data source)."""
+
+from __future__ import annotations
+
+import os
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import yfinance as yf
+
+from orb_pullback.config import load_config
+from orb_pullback.data.session import ET, ensure_et_index, is_interval_aligned
+
+
+def _setup_cache() -> Path:
+    cfg = load_config()
+    cache = Path(cfg["data"]["yfinance_cache_dir"])
+    cache.mkdir(parents=True, exist_ok=True)
+    os.environ["YF_CACHE_DIR"] = str(cache)
+    return cache
+
+
+def _normalize(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+    out = df.copy()
+    out.columns = [str(c).lower() for c in out.columns]
+    rename = {}
+    for c in out.columns:
+        if c.startswith("open"):
+            rename[c] = "open"
+        elif c.startswith("high"):
+            rename[c] = "high"
+        elif c.startswith("low"):
+            rename[c] = "low"
+        elif c.startswith("close") and "adj" not in c:
+            rename[c] = "close"
+        elif c.startswith("volume"):
+            rename[c] = "volume"
+    out = out.rename(columns=rename)
+    keep = [c for c in ["open", "high", "low", "close", "volume"] if c in out.columns]
+    out = out[keep]
+    out = ensure_et_index(out)
+    # drop off-interval labels
+    out = out[[is_interval_aligned(ts, interval_minutes) for ts in out.index]]
+    # last bar may be incomplete — drop if it is the current unfinished slot
+    if len(out):
+        now = datetime.now(tz=ET)
+        last = out.index[-1]
+        bar_end = last + timedelta(minutes=interval_minutes)
+        if now < bar_end:
+            out = out.iloc[:-1]
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    return out.astype(
+        {"open": float, "high": float, "low": float, "close": float, "volume": float},
+        errors="ignore",
+    )
+
+
+def _chunk_ranges(start: date, end: date, max_days: int) -> list[tuple[date, date]]:
+    ranges: list[tuple[date, date]] = []
+    cur = start
+    while cur <= end:
+        chunk_end = min(cur + timedelta(days=max_days - 1), end)
+        ranges.append((cur, chunk_end))
+        cur = chunk_end + timedelta(days=1)
+    return ranges
+
+
+def fetch_history(
+    ticker: str,
+    interval: str,
+    start: date | None = None,
+    end: date | None = None,
+    *,
+    period: str | None = None,
+) -> pd.DataFrame:
+    """Fetch OHLCV from yfinance. interval: '1m' or '5m'."""
+    _setup_cache()
+    minutes = 1 if interval == "1m" else 5
+    t = yf.Ticker(ticker)
+
+    if period and interval == "5m":
+        raw = t.history(period=period, interval=interval, auto_adjust=False, prepost=False)
+        return _normalize(raw, minutes)
+
+    if start is None or end is None:
+        raise ValueError("start and end required unless period is set for 5m")
+
+    # yfinance end is exclusive-ish; add one day for inclusivity of end date session
+    max_days = 8 if interval == "1m" else 59
+    frames: list[pd.DataFrame] = []
+    for a, b in _chunk_ranges(start, end, max_days):
+        raw = t.history(
+            start=a.isoformat(),
+            end=(b + timedelta(days=1)).isoformat(),
+            interval=interval,
+            auto_adjust=False,
+            prepost=False,
+        )
+        part = _normalize(raw, minutes)
+        if not part.empty:
+            frames.append(part)
+    if not frames:
+        return _normalize(pd.DataFrame(), minutes)
+    out = pd.concat(frames).sort_index()
+    out = out[~out.index.duplicated(keep="last")]
+    # clip to [start, end] calendar dates in ET
+    out = out[(out.index.date >= start) & (out.index.date <= end)]
+    return out
+
+
+def fetch_instrument_bars(instrument: str, interval: str, start: date, end: date) -> pd.DataFrame:
+    cfg = load_config()
+    ticker = cfg["instruments"][instrument]["yahoo_ticker"]
+    today = datetime.now(tz=ET).date()
+    if interval == "5m":
+        # Yahoo 5m only keeps ~60 calendar days — always pull period=60d then clip.
+        df = fetch_history(ticker, "5m", period="60d")
+        return df[(df.index.date >= start) & (df.index.date <= end)]
+    if interval == "1m":
+        # Yahoo 1m ~30 calendar days; chunk ≤8 days.
+        start_1m = max(start, today - timedelta(days=29))
+        return fetch_history(ticker, "1m", start=start_1m, end=end)
+    return fetch_history(ticker, interval, start=start, end=end)

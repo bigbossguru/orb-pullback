@@ -1,0 +1,101 @@
+# ORB-Pullback — single source of strategy parameters.
+# Do not fit these values to PnL or trade count.
+
+instruments:
+  MNQ:
+    yahoo_ticker: "MNQ=F"
+    tick_size: 0.25
+    point_value: 2.0
+  MES:
+    yahoo_ticker: "MES=F"
+    tick_size: 0.25
+    point_value: 5.0
+
+primary_instrument: MNQ
+
+session:
+  timezone: America/New_York
+  rth_start: "09:30"
+  rth_end: "16:00"
+  or_end: "09:45"          # OR bars: 09:30, 09:35, 09:40
+  last_entry_bar_open: "11:25"
+  order_cancel_time: "11:30"
+  flatten_bar_open: "15:55"
+  post_session_recalc_after: "16:20"
+  bar_minutes: 5
+  bars_per_session: 78
+
+warmup:
+  eligible_sessions: 15
+
+or_filter:
+  w_atr_min: 0.15
+  w_atr_max: 0.50
+
+impulse:
+  body_to_range_min: 0.50
+  close_location_min: 0.75
+  volume_vs_avg_min: 1.2
+  vwap_lookback_bars: 3
+
+pullback:
+  window_bars: 6
+  touch_offset_w: 0.25
+  max_stop_distance_w: 0.75
+  order_active_bars: 2
+
+targets:
+  reward_risk: 2.0
+
+atr:
+  period: 14
+
+avg_volume:
+  lookback_sessions: 14
+
+costs:
+  # Confirm with broker; default from spec §7.
+  commission_per_contract_per_side: 1.0
+  slippage_ticks: 1
+
+account_sim:
+  starting_equity: 25000.0
+  risk_fraction: 0.005
+
+limits:
+  max_trades_per_day: 2
+  stop_after_winning_day: true
+  drawdown_warn_r: 10.0
+
+verdict:
+  min_forward_trades_mnq: 200
+  min_expectancy_r: 0.15
+  min_profit_factor: 1.2
+  max_drawdown_r: 15.0
+  bootstrap_samples: 10000
+  bootstrap_seed: 42
+  bootstrap_ci: 0.95
+
+data:
+  candles_dir: data/candles
+  cache_dir: data/cache
+  yfinance_cache_dir: data/cache/yfinance
+  calendar_csv: config/calendar_events.csv
+  # Fixed history start — ATR path depends on series start (§4).
+  history_start: "2024-01-02"
+
+paths:
+  state_dir: state
+  reports_dir: reports
+  trades_journal: reports/trades.csv
+  rejects_journal: reports/rejects.csv
+
+live:
+  instrument: MNQ
+  poll_seconds: 60
+  stale_data_warn_minutes: 20
+  yahoo_delay_note: "Задержка ~10 минут"
+
+dashboard:
+  host_bind: "127.0.0.1"
+  port: 8501

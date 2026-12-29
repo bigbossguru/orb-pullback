@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[oc]
+*.egg-info/
+build/
+dist/
+wheels/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime / local data
+data/cache/
+data/candles/**/*.parquet
+data/candles/**/*.csv
+!data/candles/**/.gitkeep
+!data/cache/.gitkeep
+state/*
+!state/.gitkeep
+!state/rules_lock.json
+reports/*
+!reports/.gitkeep
+!reports/manual_review_pack.json
+!reports/manual_review_pack.md
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets (none expected; keep habit)
+.env
+*.pem
