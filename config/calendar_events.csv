@@ -128,3 +128,5 @@ date,event_type,note,source
 2026-12-09,FOMC,FOMC decision day (meeting Dec 8-9),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2026-12-10,CPI,CPI release,https://www.bls.gov/schedule/
 2026-12-24,SHORT_SESSION,Christmas Eve equity index close 12:15 CT,https://www.cmegroup.com/trading-hours
+2026-12-25,SHORT_SESSION,Christmas Day closed,https://www.cmegroup.com/trading-hours
+2027-01-01,SHORT_SESSION,New Year's Day closed,https://www.cmegroup.com/trading-hours

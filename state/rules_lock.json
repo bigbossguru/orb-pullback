@@ -1,6 +1,6 @@
 {
-  "config_hash": "9d51e7a3802ea38b",
-  "tag": "rules-lock-9d51e7a3802ea38b",
-  "locked_at_utc": "2026-12-29T20:16:15.118688+00:00",
+  "config_hash": "6b27ff951ca51bb4",
+  "tag": "rules-lock-6b27ff951ca51bb4",
+  "locked_at_utc": "2026-12-29T21:12:37.264547+00:00",
   "note": "Forward sample starts after this lock. Any rule change voids the sample."
 }

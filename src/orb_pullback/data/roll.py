@@ -93,7 +93,12 @@ def detect_roll_for_session(instrument: str, session_date: date, df_5m: pd.DataF
     return False
 
 
-def prior_close_different_contract(prev_close: float | None, curr_open: float | None, jump: float = 20.0) -> bool:
+def prior_close_different_contract(
+    prev_close: float | None,
+    curr_open: float | None,
+    jump: float = 150.0,
+) -> bool:
+    """Overnight gap heuristic — floor matches ATR ROLL_GAP_PTS (ordinary MNQ gaps are smaller)."""
     if prev_close is None or curr_open is None:
         return False
     return abs(float(curr_open) - float(prev_close)) > jump

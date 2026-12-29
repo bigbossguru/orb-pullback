@@ -13,6 +13,14 @@ from orb_pullback.config import load_config
 from orb_pullback.data.session import ET, ensure_et_index, is_interval_aligned
 
 
+def _empty_ohlcv() -> pd.DataFrame:
+    idx = pd.DatetimeIndex([], tz=ET)
+    return pd.DataFrame(
+        {"open": [], "high": [], "low": [], "close": [], "volume": []},
+        index=idx,
+    )
+
+
 def _setup_cache() -> Path:
     cfg = load_config()
     cache = Path(cfg["data"]["yfinance_cache_dir"])
@@ -23,7 +31,7 @@ def _setup_cache() -> Path:
 
 def _normalize(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+        return _empty_ohlcv()
     out = df.copy()
     out.columns = [str(c).lower() for c in out.columns]
     rename = {}
@@ -41,10 +49,11 @@ def _normalize(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
     out = out.rename(columns=rename)
     keep = [c for c in ["open", "high", "low", "close", "volume"] if c in out.columns]
     out = out[keep]
-    out = ensure_et_index(out)
-    # drop off-interval labels
+    try:
+        out = ensure_et_index(out)
+    except TypeError:
+        return _empty_ohlcv()
     out = out[[is_interval_aligned(ts, interval_minutes) for ts in out.index]]
-    # last bar may be incomplete — drop if it is the current unfinished slot
     if len(out):
         now = datetime.now(tz=ET)
         last = out.index[-1]
@@ -52,6 +61,8 @@ def _normalize(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
         if now < bar_end:
             out = out.iloc[:-1]
     out = out[~out.index.duplicated(keep="last")].sort_index()
+    if out.empty:
+        return _empty_ohlcv()
     return out.astype(
         {"open": float, "high": float, "low": float, "close": float, "volume": float},
         errors="ignore",
@@ -88,27 +99,28 @@ def fetch_history(
     if start is None or end is None:
         raise ValueError("start and end required unless period is set for 5m")
 
-    # yfinance end is exclusive-ish; add one day for inclusivity of end date session
     max_days = 8 if interval == "1m" else 59
     frames: list[pd.DataFrame] = []
     for a, b in _chunk_ranges(start, end, max_days):
-        raw = t.history(
-            start=a.isoformat(),
-            end=(b + timedelta(days=1)).isoformat(),
-            interval=interval,
-            auto_adjust=False,
-            prepost=False,
-        )
+        try:
+            raw = t.history(
+                start=a.isoformat(),
+                end=(b + timedelta(days=1)).isoformat(),
+                interval=interval,
+                auto_adjust=False,
+                prepost=False,
+            )
+        except Exception:
+            continue
         part = _normalize(raw, minutes)
         if not part.empty:
             frames.append(part)
     if not frames:
-        return _normalize(pd.DataFrame(), minutes)
+        return _empty_ohlcv()
     out = pd.concat(frames).sort_index()
     out = out[~out.index.duplicated(keep="last")]
-    # clip to [start, end] calendar dates in ET
     out = out[(out.index.date >= start) & (out.index.date <= end)]
-    return out
+    return out if not out.empty else _empty_ohlcv()
 
 
 def fetch_instrument_bars(instrument: str, interval: str, start: date, end: date) -> pd.DataFrame:
@@ -116,11 +128,11 @@ def fetch_instrument_bars(instrument: str, interval: str, start: date, end: date
     ticker = cfg["instruments"][instrument]["yahoo_ticker"]
     today = datetime.now(tz=ET).date()
     if interval == "5m":
-        # Yahoo 5m only keeps ~60 calendar days — always pull period=60d then clip.
         df = fetch_history(ticker, "5m", period="60d")
+        if df.empty:
+            return df
         return df[(df.index.date >= start) & (df.index.date <= end)]
     if interval == "1m":
-        # Yahoo 1m ~30 calendar days; chunk ≤8 days.
         start_1m = max(start, today - timedelta(days=29))
         return fetch_history(ticker, "1m", start=start_1m, end=end)
     return fetch_history(ticker, interval, start=start, end=end)

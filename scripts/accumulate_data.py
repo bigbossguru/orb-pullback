@@ -5,9 +5,9 @@ from __future__ import annotations
 import sys
 from datetime import date, timedelta
 
-from orb_pullback.backtest import prepare_history
 from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
+from orb_pullback.data.accumulate import accumulate_available
 from orb_pullback.data.quality import check_session
 from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
@@ -23,7 +23,8 @@ def main() -> int:
     unreliable = False
     for instrument in cfg["instruments"]:
         print(f"Accumulating {instrument}...")
-        prepare_history(instrument, force_fetch=True)
+        written = accumulate_available(instrument, lookback_calendar_days=60, overwrite_unlocked=False)
+        print(f"  newly written: {len(written)} -> {written[-5:] if written else []}")
         dates = list_saved_dates(instrument, "5m")
         print(f"  saved 5m sessions: {len(dates)}")
         print(f"  saved 1m sessions: {len(list_saved_dates(instrument, '1m'))}")

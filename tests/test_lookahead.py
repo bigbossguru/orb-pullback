@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from orb_pullback.indicators.atr import atr_series_for_sessions, build_daily_from_5m, wilder_atr
+from orb_pullback.indicators.atr import atr_for_trading_day, atr_series_for_sessions
 from orb_pullback.indicators.avg_volume import average_volumes
 from orb_pullback.indicators.vwap import session_vwap
 from orb_pullback.signals.engine import DayContext, evaluate_day
@@ -59,7 +59,7 @@ def test_vwap_and_signals_stable_when_future_appended() -> None:
     future_day = d + timedelta(days=1)
     while future_day.weekday() >= 5:
         future_day += timedelta(days=1)
-    hist2 = pd.concat([hist, full_flat_session(future_day, px=99999)])
+    hist2 = pd.concat([hist, full_flat_session(future_day, px=99999, vol=99999.0)])
     atr2 = atr_series_for_sessions(hist2, hist_dates + [future_day], period=14)
     for day in hist_dates:
         if day in atr1:
@@ -69,10 +69,12 @@ def test_vwap_and_signals_stable_when_future_appended() -> None:
     mid = hist_dates[16]
     prior = [x for x in hist_dates if x < mid]
     avg_or1, slots1 = average_volumes(hist, prior, lookback=14)
-    prior2 = prior + [future_day]  # incorrectly including future would change — we don't
     avg_or2, slots2 = average_volumes(hist2, prior, lookback=14)
     assert avg_or1 == avg_or2
     assert slots1 == slots2
+    # Leakage check: feeding the future day into the eligible list must change the average.
+    avg_or_leaky, _ = average_volumes(hist2, prior + [future_day], lookback=14)
+    assert avg_or_leaky != avg_or1
 
     # signals on truncated vs extended same morning
     ctx = DayContext(
@@ -91,6 +93,20 @@ def test_vwap_and_signals_stable_when_future_appended() -> None:
     sig1 = [(s.signal_time, s.entry_stop, s.stop) for s in r1.setups]
     sig2 = [(s.signal_time, s.entry_stop, s.stop) for s in r2.setups if s.signal_time <= eng.index[19].to_pydatetime()]
     assert sig1 == sig2
+
+
+def test_atr_for_trading_day_matches_series_map() -> None:
+    """Live atr_for_trading_day(D) must equal backtest atr_map[D]."""
+    end = date(2024, 8, 1)
+    dates = _past_days(20, end)
+    hist = pd.concat([full_flat_session(x, px=100 + i) for i, x in enumerate(dates)])
+    series = atr_series_for_sessions(hist, dates, period=14)
+    for d in dates:
+        if d not in series:
+            continue
+        prior = [x for x in dates if x < d]
+        live_val = atr_for_trading_day(hist, prior, d, period=14)
+        assert live_val == series[d]
 
 
 def _engineered_long_morning(d: date) -> pd.DataFrame:

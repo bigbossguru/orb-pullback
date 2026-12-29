@@ -19,9 +19,18 @@ class DailyBar:
     different_contract_from_prev: bool = False
 
 
-def build_daily_from_5m(df_5m: pd.DataFrame, dates: list[date]) -> list[DailyBar]:
+def build_daily_from_5m(
+    df_5m: pd.DataFrame,
+    dates: list[date],
+    *,
+    roll_dates: set[date] | None = None,
+) -> list[DailyBar]:
+    """
+    Build RTH daily bars. `different_contract_from_prev` is set only from the
+    roll calendar (§3.3) — not from an overnight point gap heuristic.
+    """
     bars: list[DailyBar] = []
-    prev_close: float | None = None
+    rolls = roll_dates or set()
     for d in dates:
         rth = filter_rth(df_5m, d).dropna(subset=["high", "low", "close"])
         if rth.empty:
@@ -29,12 +38,8 @@ def build_daily_from_5m(df_5m: pd.DataFrame, dates: list[date]) -> list[DailyBar
         high = float(rth["high"].max())
         low = float(rth["low"].min())
         close = float(rth["close"].iloc[-1])
-        open_ = float(rth["open"].iloc[0])
-        different = False
-        if prev_close is not None and abs(open_ - prev_close) > 20.0:
-            different = True
+        different = d in rolls
         bars.append(DailyBar(d, high, low, close, different))
-        prev_close = close
     return bars
 
 
@@ -46,7 +51,7 @@ def true_range(bar: DailyBar, prev_close: float | None) -> float:
 
 def wilder_atr(daily: list[DailyBar], period: int = 14) -> dict[date, float]:
     """ATR available for day D uses only days strictly before D."""
-    if len(daily) < period:
+    if len(daily) <= period:
         return {}
     trs: list[float] = []
     prev_close: float | None = None
@@ -54,10 +59,7 @@ def wilder_atr(daily: list[DailyBar], period: int = 14) -> dict[date, float]:
         trs.append(true_range(bar, prev_close))
         prev_close = bar.close
 
-    # First ATR = mean of first `period` TRs (days[0..period-1]); usable on days[period].
     atr_by_date: dict[date, float] = {}
-    if len(daily) <= period:
-        return atr_by_date
     atr = sum(trs[:period]) / period
     atr_by_date[daily[period].date] = atr
     for i in range(period, len(daily) - 1):
@@ -70,6 +72,37 @@ def atr_series_for_sessions(
     df_5m: pd.DataFrame,
     eligible_atr_dates: list[date],
     period: int = 14,
+    *,
+    roll_dates: set[date] | None = None,
 ) -> dict[date, float]:
-    daily = build_daily_from_5m(df_5m, eligible_atr_dates)
+    daily = build_daily_from_5m(df_5m, eligible_atr_dates, roll_dates=roll_dates)
     return wilder_atr(daily, period=period)
+
+
+def atr_for_trading_day(
+    df_5m: pd.DataFrame,
+    eligible_atr_dates: list[date],
+    trading_day: date,
+    period: int = 14,
+    *,
+    roll_dates: set[date] | None = None,
+) -> float | None:
+    """
+    ATR known at the open of `trading_day` (prior sessions only).
+
+    Works even when `trading_day` has no rows in `df_5m` yet (pre-RTH / live),
+    by Wilder-stepping through all prior eligible TRs.
+    """
+    prior = sorted({d for d in eligible_atr_dates if d < trading_day})
+    daily = build_daily_from_5m(df_5m, prior, roll_dates=roll_dates)
+    if len(daily) < period:
+        return None
+    trs: list[float] = []
+    prev_close: float | None = None
+    for bar in daily:
+        trs.append(true_range(bar, prev_close))
+        prev_close = bar.close
+    atr = sum(trs[:period]) / period
+    for i in range(period, len(trs)):
+        atr = ((period - 1) * atr + trs[i]) / period
+    return float(atr)

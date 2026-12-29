@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from orb_pullback.atomic_io import atomic_write_json
 from orb_pullback.backtest import prepare_history
+from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import config_hash, load_config
+from orb_pullback.data.accumulate import accumulate_available, persist_session_bars
 from orb_pullback.data.loader import fetch_instrument_bars
 from orb_pullback.data.session import ET, align_to_grid, filter_rth
-from orb_pullback.data.store import list_saved_dates, load_session, save_session
+from orb_pullback.data.store import list_saved_dates, save_session
 from orb_pullback.day_runner import run_day
 from orb_pullback.live.context_builder import build_day_context, eligible_trade_session_count
 from orb_pullback.live.state import (
     LiveState,
+    forward_lock_path,
     is_day_locked,
     load_state,
     lock_forward_day,
@@ -29,6 +32,85 @@ from orb_pullback.live.state import (
 from orb_pullback.report.artifacts import save_day_annotation
 from orb_pullback.report.journals import write_rejects, write_trades
 from orb_pullback.signals.types import Trade
+
+
+def _rules_lock_path() -> Path:
+    cfg = load_config()
+    return Path(cfg["paths"]["state_dir"]) / "rules_lock.json"
+
+
+def _rules_lock_ok() -> tuple[bool, str]:
+    """Forward append requires a lock file whose hash matches current config (§9.2)."""
+    path = _rules_lock_path()
+    if not path.exists():
+        return False, "rules_lock missing — run scripts/lock_rules.py before forward sample"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    locked = str(data.get("config_hash", ""))
+    current = config_hash()
+    if not locked:
+        return False, "rules_lock empty"
+    if locked != current:
+        return False, f"rules_lock mismatch locked={locked} current={current}"
+    return True, ""
+
+
+def _rules_lock_start_date() -> date | None:
+    """ET calendar date when the forward sample starts (locked_at_utc)."""
+    path = _rules_lock_path()
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    raw = data.get("locked_at_utc") or data.get("locked_at")
+    if not raw:
+        return None
+    ts = pd.Timestamp(raw)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize("UTC")
+    return ts.tz_convert(ET).date()
+
+
+def _record_unrecoverable(session_date: date, instrument: str, reason: str) -> None:
+    cfg = load_config()
+    unrec = Path(cfg["paths"]["reports_dir"]) / "unrecoverable_days.csv"
+    line = f"{session_date.isoformat()},{instrument},{reason}\n"
+    if not unrec.exists():
+        unrec.write_text("date,instrument,reason\n" + line, encoding="utf-8")
+    else:
+        text = unrec.read_text(encoding="utf-8")
+        if session_date.isoformat() not in text:
+            unrec.write_text(text + line, encoding="utf-8")
+
+
+def _archive_forward_on_rules_mismatch() -> None:
+    """Void the old forward sample. Does NOT auto-relock — operator must run lock_rules.py."""
+    cfg = load_config()
+    reports = Path(cfg["paths"]["reports_dir"])
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for path in reports.glob("trades_*_forward.csv"):
+        if "_archived_" in path.name:
+            continue
+        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
+        path.rename(dest)
+        log.warning("archived forward sample %s -> %s (rules changed)", path.name, dest.name)
+    for path in reports.glob("rejects_*_forward.csv"):
+        if "_archived_" in path.name:
+            continue
+        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
+        path.rename(dest)
+
+    fl = forward_lock_path()
+    if fl.exists():
+        old = json.loads(fl.read_text(encoding="utf-8"))
+        archived = fl.with_name(f"forward_lock_archived_{stamp}.json")
+        atomic_write_json(archived, old)
+        atomic_write_json(
+            fl,
+            {"locked_days": [], "notes": {}, "reset_reason": "rules_changed", "reset_at": stamp},
+        )
+    log.error(
+        "rules/config hash mismatch — forward sample archived. "
+        "Run: python scripts/lock_rules.py  then restart live."
+    )
 
 log = logging.getLogger("orb_pullback.live")
 
@@ -98,7 +180,7 @@ def _refresh_today_bars(instrument: str, session_date: date) -> tuple[pd.DataFra
     df5 = fetch_instrument_bars(instrument, "5m", session_date, session_date)
     df1 = fetch_instrument_bars(instrument, "1m", session_date, session_date)
     day5 = filter_rth(df5, session_date)
-    day1 = filter_rth(df1, session_date)
+    day1 = filter_rth(df1, session_date, bar_minutes=1)
     return day5, day1
 
 
@@ -109,25 +191,65 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
         return
 
     cfg = load_config()
+    cal = EventCalendar()
+    excl, reason = cal.is_excluded(session_date, "trade")
+    if excl and any(x in reason for x in ("SHORT_SESSION",)):
+        # Known closed/short day — lock as excluded, do not treat as unrecoverable fetch miss.
+        lock_forward_day(session_date, note=f"calendar_excluded:{reason}")
+        log.info("locked excluded calendar day %s (%s)", session_date, reason)
+        return
+
+    ok_lock, lock_msg = _rules_lock_ok()
+    if not ok_lock:
+        if "mismatch" in lock_msg:
+            _archive_forward_on_rules_mismatch()
+        log.error("refusing forward append: %s", lock_msg)
+        return
+
+    lock_start = _rules_lock_start_date()
+    if lock_start is not None and session_date < lock_start:
+        # Pre-lock sessions belong to history, not the official forward sample (§9.2).
+        lock_forward_day(session_date, note=f"pre_lock_history_only(lock_start={lock_start})")
+        log.info("skip forward for %s (before rules lock %s)", session_date, lock_start)
+        return
+
     # Reload from Yahoo and persist
-    day5, day1 = _refresh_today_bars(instrument, session_date)
+    try:
+        day5, day1 = _refresh_today_bars(instrument, session_date)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("post-session fetch failed %s: %s — will retry next poll", session_date, exc)
+        return
+
     if day5.empty:
-        lock_forward_day(session_date, note="unrecoverable_empty_reload")
-        unrec = Path(cfg["paths"]["reports_dir"]) / "unrecoverable_days.csv"
-        line = f"{session_date.isoformat()},{instrument},empty_reload\n"
-        if not unrec.exists():
-            unrec.write_text("date,instrument,reason\n" + line, encoding="utf-8")
-        else:
-            unrec.write_text(unrec.read_text(encoding="utf-8") + line, encoding="utf-8")
+        log.warning("empty 5m reload for %s — defer lock", session_date)
         return
 
     aligned, missing = align_to_grid(day5, session_date)
     present = aligned.dropna(subset=["close"])
+    expected = int(cfg["session"]["bars_per_session"])
+    # Defer while Yahoo may still deliver the tail — never lock a short grid.
+    if len(present) < expected:
+        age_hours = (_now_et() - datetime.combine(session_date, dtime(16, 20), tzinfo=ET)).total_seconds() / 3600.0
+        if age_hours < 48:
+            log.warning(
+                "incomplete session %s bars=%s/%s missing=%s — defer lock",
+                session_date,
+                len(present),
+                expected,
+                len(missing),
+            )
+            return
+        # After 48h still short: classify as unrecoverable gap day, run gap rules, then lock.
+        _record_unrecoverable(session_date, instrument, f"incomplete_grid_{len(present)}_of_{expected}")
+        log.warning("locking incomplete %s after retries as gap session", session_date)
+
     save_session(instrument, "5m", session_date, present, missing)
     if not day1.empty:
         save_session(instrument, "1m", session_date, day1, None)
 
-    ctx, _, block = build_day_context(instrument, session_date, present, day1)
+    ctx, _, block = build_day_context(
+        instrument, session_date, present, day1 if not day1.empty else None, complete_session=True
+    )
     day_run = run_day(
         instrument=instrument,
         session_date=session_date,
@@ -142,12 +264,16 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
     for t in day_run.trades:
         _append_forward_trade(t, instrument)
 
-    # Diff vs live snapshot
     live_trades = live_snapshot.trades_today
+    had_live = bool(live_snapshot.session_date == session_date.isoformat() and (
+        live_trades or live_snapshot.phase not in {"idle", ""}
+    ))
     recalc_keys = {t.entry_time.isoformat() for t in day_run.trades}
     live_keys = {t.get("entry_time") for t in live_trades}
     diffs = []
-    if live_keys != recalc_keys:
+    if not had_live:
+        diffs.append({"type": "no_live_snapshot", "explain": "Service did not run a live book for this session."})
+    elif live_keys != recalc_keys:
         diffs.append(
             {
                 "type": "trade_set_mismatch",
@@ -166,10 +292,11 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
             "live_trades": live_trades,
             "recalc_trades": [t.entry_time.isoformat() for t in day_run.trades],
             "rejects": [{"stage": r.stage, "reason": r.reason} for r in day_run.rejects],
+            "live_snapshot_phase": live_snapshot.phase,
+            "live_snapshot_message": live_snapshot.message,
         },
     )
 
-    # Append rejects journal
     rej_path = Path(cfg["paths"]["reports_dir"]) / f"rejects_{instrument}_forward.csv"
     write_rejects(rej_path, day_run.rejects, instrument, append=True)
 
@@ -178,45 +305,73 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
 
 
 def _update_live_from_day_run(state: LiveState, day_run) -> None:
-    if day_run.setups and not day_run.trades:
-        s = day_run.setups[0]
+    """Replay closed trades, then open position or clear dead orders (§8.3)."""
+    for t in day_run.trades:
+        entry_key = t.entry_time.isoformat()
+        if any(x.get("entry_time") == entry_key for x in state.trades_today):
+            continue
+        state.trades_today.append(
+            {
+                "side": t.side,
+                "entry_time": entry_key,
+                "exit_time": t.exit_time.isoformat(),
+                "entry_price": t.entry_price,
+                "exit_price": t.exit_price,
+                "stop": t.stop,
+                "take": t.take,
+                "exit_reason": t.exit_reason,
+                "r_multiple": t.r_multiple,
+                "pnl_dollars": t.pnl_dollars,
+                "marked": t.marked,
+            }
+        )
+        if t.pnl_dollars > 0:
+            state.won_today = True
+
+    state.trades_count = len(state.trades_today)
+    state.day_pnl_r = sum(float(x["r_multiple"]) for x in state.trades_today)
+
+    if day_run.open_position is not None:
+        t = day_run.open_position
+        state.phase = "position"
+        state.position = {
+            "side": t.side,
+            "entry_time": t.entry_time.isoformat(),
+            "entry_price": t.entry_price,
+            "stop": t.stop,
+            "take": t.take,
+            "marked": t.marked,
+        }
+        state.order = None
+        state.setup = None
+        return
+
+    # A setup is a live working order only if simulate has not yet rejected it.
+    dead_signals = {
+        str(r.detail.get("signal", ""))
+        for r in day_run.rejects
+        if r.stage == "order"
+    }
+    working = None
+    for s in day_run.setups:
+        if str(s.signal_time) not in dead_signals:
+            working = s
+
+    state.position = None
+    if working is not None and not (state.won_today or state.trades_count >= 2):
         state.phase = "order"
         state.setup = {
-            "side": s.side,
-            "signal_time": s.signal_time.isoformat(),
-            "entry_stop": s.entry_stop,
-            "stop": s.stop,
+            "side": working.side,
+            "signal_time": working.signal_time.isoformat(),
+            "entry_stop": working.entry_stop,
+            "stop": working.stop,
         }
         state.order = state.setup
-        state.position = None
-    if day_run.trades:
-        t = day_run.trades[-1]
-        open_pos = t.exit_reason == ""  # always closed in batch runner
-        state.phase = "day_done" if (state.won_today or state.trades_count >= 2) else "idle"
-        state.position = None
-        state.order = None
-        # merge trades
-        entry_key = t.entry_time.isoformat()
-        if not any(x.get("entry_time") == entry_key for x in state.trades_today):
-            state.trades_today.append(
-                {
-                    "side": t.side,
-                    "entry_time": entry_key,
-                    "exit_time": t.exit_time.isoformat(),
-                    "entry_price": t.entry_price,
-                    "exit_price": t.exit_price,
-                    "stop": t.stop,
-                    "take": t.take,
-                    "exit_reason": t.exit_reason,
-                    "r_multiple": t.r_multiple,
-                    "pnl_dollars": t.pnl_dollars,
-                }
-            )
-            state.trades_count = len(state.trades_today)
-            state.day_pnl_r = sum(float(x["r_multiple"]) for x in state.trades_today)
-            if t.pnl_dollars > 0:
-                state.won_today = True
-                state.phase = "day_done"
+        return
+
+    state.order = None
+    state.setup = None
+    state.phase = "day_done" if (state.won_today or state.trades_count >= 2) else "idle"
 
 
 def poll_once(state: LiveState) -> LiveState:
@@ -231,11 +386,26 @@ def poll_once(state: LiveState) -> LiveState:
     if state.session_date != session_date.isoformat():
         state = LiveState(instrument=instrument, session_date=session_date.isoformat())
 
-    # Bootstrap history once
+    # Keep local candle archive current for MNQ + MES (spec §3.1).
+    # Cheap: only fills dates not yet on disk from the recent Yahoo window.
     if not list_saved_dates(instrument, "5m"):
         state.data_status = "bootstrapping_history"
         save_heartbeat({"status": "bootstrap", "ts": now.isoformat()})
         prepare_history(instrument, force_fetch=True)
+    else:
+        # Once per ET calendar day: full Yahoo window for MNQ+MES; overwrite until locked.
+        if state.last_candle_topup != session_date.isoformat():
+            for inst in cfg["instruments"]:
+                written = accumulate_available(
+                    inst,
+                    lookback_calendar_days=60,
+                    overwrite_unlocked=True,
+                    is_locked=is_day_locked,
+                )
+                if written:
+                    log.info("accumulated new sessions %s: %s", inst, written)
+            state.last_candle_topup = session_date.isoformat()
+            save_state(state)
 
     warm = int(cfg["warmup"]["eligible_sessions"])
     elig = eligible_trade_session_count(instrument)
@@ -256,13 +426,40 @@ def poll_once(state: LiveState) -> LiveState:
         )
         return state
 
-    # Post-session official recalc
+    # Catch up: unlocked weekdays past 16:20, only on/after rules-lock start (§9.2).
     recalc_after = dtime.fromisoformat(cfg["session"]["post_session_recalc_after"])
-    if now.time() >= recalc_after and state.session_date == session_date.isoformat():
-        if not is_day_locked(session_date):
-            state.message = "post-session recalc in progress"
-            save_state(state)
-            post_session_recalc(instrument, session_date, state)
+    cal = EventCalendar()
+    lock_start = _rules_lock_start_date()
+    for back in range(0, 30):
+        d = session_date - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        if lock_start is not None and d < lock_start:
+            if not is_day_locked(d):
+                lock_forward_day(d, note=f"pre_lock_history_only(lock_start={lock_start})")
+            continue
+        session_finished = (d < session_date) or (d == session_date and now.time() >= recalc_after)
+        if not session_finished or is_day_locked(d):
+            continue
+        excl, reason = cal.is_excluded(d, "trade")
+        if excl and "SHORT_SESSION" in reason:
+            lock_forward_day(d, note=f"calendar_excluded:{reason}")
+            continue
+        try:
+            for inst in cfg["instruments"]:
+                persist_session_bars(inst, d, overwrite=not is_day_locked(d))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("persist catch-up %s failed: %s", d, exc)
+            continue
+        state.message = f"post-session recalc {d.isoformat()}"
+        save_state(state)
+        snap = state if d == session_date else LiveState(instrument=instrument, session_date=d.isoformat())
+        try:
+            post_session_recalc(instrument, d, snap)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("post-session recalc %s failed: %s — will retry", d, exc)
+            continue
+        if d == session_date and is_day_locked(d):
             state.message = "post-session recalc done"
             state.data_status = "session_locked"
             save_state(state)
@@ -329,20 +526,31 @@ def poll_once(state: LiveState) -> LiveState:
         )
         return state
 
-    # Detect gaps in closed grid so far
+    # Detect gaps only up to the last closed bar (unfinished session ≠ MISSING_BARS).
     grid_so_far = closed5.index
-    full_grid, missing = align_to_grid(closed5, session_date)
-    # only missing timestamps that should already have closed
-    missing_closed = [m for m in missing if m <= grid_so_far[-1]]
+    _, missing = align_to_grid(closed5, session_date, through=grid_so_far[-1])
+    missing_closed = list(missing)
     if missing_closed:
         state.gap_block_entries = True
-        state.message = f"gap in history ({len(missing_closed)} bars) — new entries blocked"
-        state.marked_for_review.append(f"gap:{session_date}")
+        state.message = f"gap in history ({len(missing_closed)} bars) — entries after hole blocked"
+        tag = f"gap:{session_date}"
+        if tag not in state.marked_for_review:
+            state.marked_for_review.append(tag)
+            state.marked_for_review = state.marked_for_review[-20:]
+    else:
+        state.gap_block_entries = False
 
-    ctx, _, block = build_day_context(instrument, session_date, closed5, day1_raw)
-    if state.gap_block_entries:
-        # Spec: gaps → no new entries; open risk managed via day_runner gap flag.
-        ctx.gap_before_entry = True
+    session_complete = now.time() >= dtime.fromisoformat(cfg["session"]["post_session_recalc_after"])
+    ctx, _, block = build_day_context(
+        instrument,
+        session_date,
+        closed5,
+        day1_raw if not day1_raw.empty else None,
+        complete_session=session_complete,
+    )
+    # Prefer hole list from closed grid so far (§3.2 bar-by-bar via first_gap_ts).
+    if missing_closed and ctx.first_gap_ts is None:
+        ctx.first_gap_ts = missing_closed[0].to_pydatetime()
 
     if block:
         state.message = f"blocked:{block}"

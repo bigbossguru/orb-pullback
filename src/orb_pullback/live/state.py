@@ -33,6 +33,7 @@ class LiveState:
     gap_block_entries: bool = False
     marked_for_review: list[str] = field(default_factory=list)
     live_vs_recalc_diffs: list[dict[str, Any]] = field(default_factory=list)
+    last_candle_topup: str | None = None
     updated_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:

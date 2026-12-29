@@ -95,6 +95,8 @@ SHORT = [
     ("2026-11-26", "Thanksgiving equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
     ("2026-11-27", "Day after Thanksgiving equity index close 12:15 CT", "https://www.cmegroup.com/trading-hours"),
     ("2026-12-24", "Christmas Eve equity index close 12:15 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2026-12-25", "Christmas Day closed", "https://www.cmegroup.com/trading-hours"),
+    ("2027-01-01", "New Year's Day closed", "https://www.cmegroup.com/trading-hours"),
 ]
 
 FED = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"

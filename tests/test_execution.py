@@ -1,9 +1,11 @@
-"""Critical test 3: stop vs take same bar, slippage, commission, 15:55 exit."""
+"""Critical test 3: stop vs take same bar, slippage, commission, 15:55 exit, 1m order."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 from orb_pullback.execution.simulator import simulate_setup
 from orb_pullback.signals.types import Setup
@@ -40,7 +42,7 @@ def test_stop_beats_take_same_bar() -> None:
         rows.append((h, m, 105, 106, 104, 105, 1000))
         t += 5
     bars = make_session(d, rows)
-    trade = simulate_setup(
+    out = simulate_setup(
         setup,
         bars,
         None,
@@ -50,6 +52,7 @@ def test_stop_beats_take_same_bar() -> None:
         slip_ticks=1,
         contracts=1,
     )
+    trade = out.trade
     assert trade is not None
     assert trade.exit_reason == "stop"
     # entry at 102 + 0.25 slip = 102.25; stop fill 100 - 0.25 = 99.75
@@ -85,7 +88,7 @@ def test_slippage_commission_and_time_exit() -> None:
         t += 5
     rows.append((15, 55, 102.0, 102.5, 101.5, 102.0, 1000))
     bars = make_session(d, rows)
-    trade = simulate_setup(
+    out = simulate_setup(
         setup,
         bars,
         None,
@@ -95,6 +98,7 @@ def test_slippage_commission_and_time_exit() -> None:
         slip_ticks=1,
         contracts=1,
     )
+    trade = out.trade
     assert trade is not None
     assert trade.exit_reason == "time"
     assert trade.entry_price == 102.25  # 102 + 1 tick
@@ -102,3 +106,97 @@ def test_slippage_commission_and_time_exit() -> None:
     assert trade.exit_price == 101.75
     # gross = (101.75-102.25)*2 = -1; commission 2 → pnl -3
     assert abs(trade.pnl_dollars - (-3.0)) < 1e-9
+
+
+def test_1m_stop_before_entry_cancels() -> None:
+    """§7: resolve entry vs stop on 1m — stop printing before entry cancels."""
+    d = date(2024, 7, 3)
+    setup = Setup(
+        date=d,
+        side="long",
+        impulse_time=datetime(2024, 7, 3, 10, 0, tzinfo=ET),
+        signal_time=datetime(2024, 7, 3, 10, 10, tzinfo=ET),
+        orh=100,
+        orl=90,
+        mid=95,
+        width=10,
+        entry_stop=102.0,
+        stop=100.0,
+        atr=40,
+    )
+    rows_5 = [
+        (9, 30, 95, 100, 90, 95, 1000),
+        (10, 10, 101, 101.5, 100.5, 101.2, 1000),
+        # 5m bar shows both entry and stop — without 1m would fill then stop
+        (10, 15, 101.0, 103.0, 99.0, 102.5, 1000),
+    ]
+    t = 10 * 60 + 20
+    while t <= 15 * 60 + 55:
+        h, m = divmod(t, 60)
+        rows_5.append((h, m, 102, 103, 101, 102, 1000))
+        t += 5
+    bars5 = make_session(d, rows_5)
+
+    # Complete 1m bucket: stop first, entry only later — must cancel before fill.
+    rows_1 = [
+        (10, 15, 101.0, 101.2, 99.5, 100.0, 100),  # hits stop, not entry
+        (10, 16, 100.0, 100.5, 99.8, 100.2, 100),
+        (10, 17, 100.2, 103.0, 100.1, 102.5, 100),  # would fill entry — too late
+        (10, 18, 102.5, 102.8, 102.0, 102.4, 100),
+        (10, 19, 102.4, 102.6, 102.0, 102.3, 100),
+    ]
+    bars1 = make_session(d, rows_1)
+    out = simulate_setup(
+        setup,
+        bars5,
+        bars1,
+        tick_size=0.25,
+        point_value=2.0,
+        commission_per_side=1.0,
+    )
+    assert out.cancelled
+    assert out.cancel_reason == "stop_before_entry"
+    assert out.trade is None
+
+
+def test_1555_open_beats_later_stop_in_same_bar() -> None:
+    """Flatten at 15:55 open — do not use that bar's range for stop/take."""
+    d = date(2024, 7, 4)
+    setup = Setup(
+        date=d,
+        side="long",
+        impulse_time=datetime(2024, 7, 4, 10, 0, tzinfo=ET),
+        signal_time=datetime(2024, 7, 4, 10, 10, tzinfo=ET),
+        orh=100,
+        orl=90,
+        mid=95,
+        width=10,
+        entry_stop=102.0,
+        stop=99.0,
+        atr=40,
+    )
+    rows = [
+        (9, 30, 95, 100, 90, 95, 1000),
+        (10, 10, 101, 101.5, 100.5, 101.2, 1000),
+        (10, 15, 101.5, 103.0, 101.0, 102.5, 1000),
+    ]
+    t = 10 * 60 + 20
+    while t <= 15 * 60 + 50:
+        h, m = divmod(t, 60)
+        rows.append((h, m, 102.5, 103.0, 101.5, 102.5, 1000))
+        t += 5
+    # 15:55 open is fine, but low prints through stop — must still exit at open
+    rows.append((15, 55, 102.0, 102.5, 98.0, 99.0, 1000))
+    bars = make_session(d, rows)
+    out = simulate_setup(
+        setup,
+        bars,
+        None,
+        tick_size=0.25,
+        point_value=2.0,
+        commission_per_side=1.0,
+    )
+    trade = out.trade
+    assert trade is not None
+    assert trade.exit_reason == "time"
+    assert trade.exit_price == 101.75

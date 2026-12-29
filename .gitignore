@@ -36,3 +36,5 @@ Thumbs.db
 # Secrets (none expected; keep habit)
 .env
 *.pem
+
+.worktrees/

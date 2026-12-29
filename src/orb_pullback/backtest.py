@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
-from orb_pullback.data.loader import fetch_instrument_bars
 from orb_pullback.data.quality import check_session
 from orb_pullback.data.roll import detect_roll_for_session
 from orb_pullback.data.session import align_to_grid, filter_rth
-from orb_pullback.data.store import list_saved_dates, load_range, save_session
+from orb_pullback.data.store import list_saved_dates, load_range
 from orb_pullback.day_runner import DayRunResult, run_day
-from orb_pullback.indicators.atr import atr_series_for_sessions
+from orb_pullback.indicators.atr import atr_for_trading_day
 from orb_pullback.indicators.avg_volume import average_volumes
 from orb_pullback.report.artifacts import (
     build_review_pack,
@@ -52,6 +51,14 @@ class Funnel:
 
 
 @dataclass
+class AccountSimTrade:
+    date: date
+    contracts: int
+    pnl_dollars: float
+    skipped: bool
+
+
+@dataclass
 class BacktestResult:
     instrument: str
     trades: list[Trade] = field(default_factory=list)
@@ -61,7 +68,9 @@ class BacktestResult:
     excluded_days: list[dict] = field(default_factory=list)
     day_results: dict[date, DayRunResult] = field(default_factory=dict)
     account_skip_rate: float = 0.0
+    account_trades: list[AccountSimTrade] = field(default_factory=list)
     frequency_note: str = ""
+    volume_halt: bool = False
 
 
 def _session_dates_from_df(df: pd.DataFrame) -> list[date]:
@@ -71,32 +80,23 @@ def _session_dates_from_df(df: pd.DataFrame) -> list[date]:
 
 
 def prepare_history(instrument: str, *, force_fetch: bool = False) -> pd.DataFrame:
+    """Load local candles; always top up any sessions Yahoo still has that we lack."""
+    from orb_pullback.data.accumulate import accumulate_available
+    from orb_pullback.live.state import is_day_locked
+
     cfg = load_config()
     start = date.fromisoformat(cfg["data"]["history_start"])
     end = date.today()
     saved = list_saved_dates(instrument, "5m")
-    if force_fetch or not saved:
-        df5 = fetch_instrument_bars(instrument, "5m", start, end)
-        start_1m = max(start, end - timedelta(days=29))
-        df1 = fetch_instrument_bars(instrument, "1m", start_1m, end)
-        cal = EventCalendar()
-        for d in _session_dates_from_df(df5):
-            day5 = filter_rth(df5, d)
-            if day5.dropna(subset=["close"]).empty:
-                continue
-            aligned, missing = align_to_grid(day5, d)
-            present = aligned.dropna(subset=["close"])
-            if present.empty:
-                continue
-            if missing:
-                cal.mark_missing_bars(d)
-            if detect_roll_for_session(instrument, d, day5):
-                cal.mark_roll_day(d)
-            save_session(instrument, "5m", d, present, missing)
-            day1 = filter_rth(df1, d)
-            if not day1.empty:
-                save_session(instrument, "1m", d, day1, None)
-        return df5
+    # Full Yahoo 5m window every run; overwrite sessions not yet forward-locked.
+    accumulate_available(
+        instrument,
+        lookback_calendar_days=60,
+        overwrite_unlocked=True,
+        is_locked=is_day_locked,
+    )
+    if force_fetch and not saved:
+        pass  # accumulate already pulled the window
     return load_range(instrument, "5m", start, end)
 
 
@@ -118,8 +118,7 @@ def _frequency_note(funnel: Funnel) -> str:
             "Сделок/сигналов нет на доступных ~60 днях Yahoo 5m — "
             "частота согласуется с оценкой ТЗ (~12 сделок/год → 200 займут >10 лет)."
         )
-    trade_proxy = funnel.trades if funnel.trades else max(1, events) * 0.25
-    trades_per_year = (trade_proxy / n_days * 252) if not funnel.trades else per_year
+    trades_per_year = per_year if funnel.trades else max(per_year * 0.25, 1e-9)
     years_200 = 200 / trades_per_year if trades_per_year else float("inf")
     return (
         f"{label.capitalize()}: {events} за {n_days} сессий (~{per_year:.1f}/год). "
@@ -155,8 +154,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
         if detect_roll_for_session(instrument, d, day5):
             cal.mark_roll_day(d)
 
-    atr_eligible = [d for d in dates if not cal.is_excluded(d, "atr")[0]]
-    atr_map = atr_series_for_sessions(df5, atr_eligible, period=int(cfg["atr"]["period"]))
+    atr_eligible_all = [d for d in dates if not cal.is_excluded(d, "atr")[0]]
     avg_eligible_all = [d for d in dates if not cal.is_excluded(d, "avg_volume")[0]]
 
     equity = float(cfg["account_sim"]["starting_equity"])
@@ -170,31 +168,56 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
     for d in dates:
         excl, reason = cal.is_excluded(d, "trade")
         day5 = filter_rth(df5, d)
-        q = check_session(day5, d, filter_rth(df1, d) if not df1.empty else None)
+        day1 = filter_rth(df1, d) if not df1.empty else None
+        q = check_session(day5, d, day1, complete_session=True)
+
         if q.volumes_unreliable:
             result.rejects.append(Reject(d, "quality", "volumes_unreliable", {"notes": q.notes}))
             result.excluded_days.append({"date": d.isoformat(), "reason": "volumes_unreliable"})
-            continue
+            result.volume_halt = True
+            # §3.1: stop and report — do not continue silently.
+            break
+
+        if q.mismatch_1m_5m:
+            result.rejects.append(
+                Reject(d, "quality", "mismatch_1m_5m", {"bars": q.mismatch_1m_5m[:5]})
+            )
+
+        # §3.2: missing bars → exclude from ATR/avg; trade uses first_gap_ts bar-by-bar.
+        first_gap = None
         if q.missing_5m:
             cal.mark_missing_bars(d)
-            excl, reason = True, "MISSING_BARS"
+            ts = pd.Timestamp(q.missing_5m[0])
+            if ts.tzinfo is None:
+                from orb_pullback.data.session import ET
 
-        atr = atr_map.get(d)
-        prior_avg = [x for x in avg_eligible_all if x < d]
-        avg_or, avg_slots = average_volumes(
-            df5, prior_avg, lookback=int(cfg["avg_volume"]["lookback_sessions"])
-        )
-        gap_before = bool(q.missing_5m)
+                ts = ts.tz_localize(ET)
+            first_gap = ts.to_pydatetime()
 
         if excl:
+            # Keep calendar reason (do not overwrite SHORT_SESSION with MISSING_BARS).
             result.excluded_days.append({"date": d.isoformat(), "reason": reason})
             result.rejects.append(Reject(d, "day", f"excluded:{reason}", {}))
             continue
 
+        # Warmup: calendar-eligible trade sessions with any RTH bars (same as live).
         eligible_trade_seen += 1
         if eligible_trade_seen <= warmup:
             result.rejects.append(Reject(d, "warmup", "warmup_sessions", {"n": eligible_trade_seen}))
             continue
+
+        atr_prior = [x for x in atr_eligible_all if x < d]
+        atr = atr_for_trading_day(
+            df5,
+            atr_prior,
+            d,
+            period=int(cfg["atr"]["period"]),
+            roll_dates=set(cal._roll_days),
+        )
+        prior_avg = [x for x in avg_eligible_all if x < d]
+        avg_or, avg_slots = average_volumes(
+            df5, prior_avg, lookback=int(cfg["avg_volume"]["lookback_sessions"])
+        )
 
         if atr is None or atr <= 0:
             result.rejects.append(Reject(d, "day", "atr_unavailable", {}))
@@ -208,17 +231,19 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
             tick_size=tick,
             trade_allowed=True,
             exclude_reason="",
-            gap_before_entry=gap_before,
+            first_gap_ts=first_gap,
+            gap_before_entry=False,
         )
-        bars1 = filter_rth(df1, d) if not df1.empty else None
         day_run = run_day(
             instrument=instrument,
             session_date=d,
             bars_5m=day5,
-            bars_1m=bars1,
+            bars_1m=day1,
             ctx=ctx,
             sample=sample,
         )
+        # run_day marks GAP_WHILE_OPEN; keep closed-before-gap trades unmarked.
+
         result.day_results[d] = day_run
         result.rejects.extend(day_run.rejects)
         save_day_annotation(day_run)
@@ -229,20 +254,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
         result.funnel.signals += len(day_run.setups)
         result.funnel.orders += len(day_run.setups)
 
-        for setup in day_run.setups:
-            considered += 1
-            acct_n = contracts_for_setup(
-                setup,
-                equity,
-                risk_fraction=float(cfg["account_sim"]["risk_fraction"]),
-                point_value=point,
-                commission_per_side=commission,
-                slip_ticks=slip,
-                tick_size=tick,
-            )
-            if acct_n == 0:
-                skipped += 1
-
+        # §6.1 strategy stats: always 1 contract.
         for trade in day_run.trades:
             result.trades.append(trade)
             result.funnel.trades += 1
@@ -250,7 +262,50 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
             peak_r = max(peak_r, cum_r)
             if peak_r - cum_r >= float(cfg["limits"]["drawdown_warn_r"]):
                 trade.marked = (trade.marked + "|DD_WARN_10R").strip("|")
-            equity += trade.pnl_dollars
+
+        # §6.2 account sim ledger: resize from running equity; skip when 0.
+        for trade in day_run.trades:
+            if trade.setup is None:
+                # Reconstruct minimal setup fields from trade for sizing.
+                from orb_pullback.signals.types import Setup
+
+                setup_for_size = Setup(
+                    date=trade.date,
+                    side=trade.side,
+                    impulse_time=trade.entry_time,
+                    signal_time=trade.entry_time,
+                    orh=trade.orh,
+                    orl=trade.orl,
+                    mid=(trade.orh + trade.orl) / 2,
+                    width=trade.orh - trade.orl,
+                    entry_stop=trade.entry_price,  # approx; prefer linked setup
+                    stop=trade.stop,
+                    atr=0.0,
+                )
+            else:
+                setup_for_size = trade.setup
+            considered += 1
+            n = contracts_for_setup(
+                setup_for_size,
+                equity,
+                risk_fraction=float(cfg["account_sim"]["risk_fraction"]),
+                point_value=point,
+                commission_per_side=commission,
+                slip_ticks=slip,
+                tick_size=tick,
+            )
+            if n == 0:
+                skipped += 1
+                result.account_trades.append(
+                    AccountSimTrade(date=trade.date, contracts=0, pnl_dollars=0.0, skipped=True)
+                )
+                continue
+            # Scale $ PnL by contracts (R stays strategy-stat); update equity.
+            scaled_pnl = trade.pnl_dollars * n  # trade is 1-contract
+            equity += scaled_pnl
+            result.account_trades.append(
+                AccountSimTrade(date=trade.date, contracts=n, pnl_dollars=scaled_pnl, skipped=False)
+            )
 
     result.account_skip_rate = (skipped / considered) if considered else 0.0
     result.metrics = compute_metrics(
@@ -264,6 +319,15 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
     write_trades(reports / f"trades_{instrument}_{sample}.csv", result.trades, instrument, sample)
     write_rejects(reports / f"rejects_{instrument}_{sample}.csv", result.rejects, instrument)
     save_funnel(instrument, sample, result.funnel.as_dict(), {"frequency_note": result.frequency_note})
+    vtext = (
+        "VOLUME HALT — объёмы ненадёжны (§3.1); выборка не для выводов"
+        if result.volume_halt
+        else (
+            verdict(result.metrics, cfg)
+            if sample == "forward"
+            else "История — выводы о матожидании запрещены (§9.1)"
+        )
+    )
     save_summary(
         instrument=instrument,
         sample=sample,
@@ -272,8 +336,30 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
         frequency_note=result.frequency_note,
         excluded_days=result.excluded_days,
         account_skip_rate=result.account_skip_rate,
-        verdict_text=verdict(result.metrics, cfg) if sample == "forward" else "История — выводы о матожидании запрещены (§9.1)",
+        verdict_text=vtext,
     )
+    if result.volume_halt:
+        halt_path = reports / f"volume_halt_{instrument}_{sample}.json"
+        from orb_pullback.atomic_io import atomic_write_json
+
+        atomic_write_json(
+            halt_path,
+            {
+                "instrument": instrument,
+                "sample": sample,
+                "reason": "volumes_unreliable",
+                "excluded_days": result.excluded_days,
+                "halted": True,
+            },
+        )
+        # Flag on summary for dashboard
+        summary_path = reports / f"summary_{instrument}_{sample}.json"
+        if summary_path.exists():
+            import json
+
+            payload = json.loads(summary_path.read_text(encoding="utf-8"))
+            payload["volume_halt"] = True
+            atomic_write_json(summary_path, payload)
     return result
 
 
@@ -292,6 +378,8 @@ def main() -> None:
         print("verdict:", verdict(m, cfg))
         print("funnel:", res.funnel)
         print("account skip rate:", round(res.account_skip_rate, 3))
+        if res.volume_halt:
+            print("VOLUME HALT — see reports/volume_halt_*.json")
     pack = build_review_pack(10)
     print("manual review pack:", pack)
 
