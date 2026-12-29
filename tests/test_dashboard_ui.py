@@ -8,9 +8,11 @@ from orb_pullback.dashboard.app import (
     _atr_filter_text,
     _chart_payload,
     _params_tab,
+    _review_tab,
     _rules_locked,
     main,
     params_tab_html,
+    review_rows_html,
 )
 from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
 from orb_pullback.dashboard.formatters import (
@@ -301,3 +303,64 @@ def test_review_row_long_r():
     assert row["side_label"] == "LONG"
     assert row["r_text"] == "+1.50R"
     assert row["exit_text"] == "target"
+
+
+def test_review_rows_html_cards():
+    html_out = review_rows_html([
+        {
+            "date": "2026-11-18",
+            "side": "long",
+            "r_multiple": 1.5,
+            "detail": "target hit <b>",
+            "exit_reason": "target",
+        },
+        {
+            "date": "2026-11-19",
+            "side": "short",
+            "r": -0.5,
+            "note": "stopped",
+            "kind": "trade",
+        },
+        {
+            "kind": "reject",
+            "date": "2026-11-17",
+            "side": "",
+            "detail": "signal:stop_too_wide",
+        },
+    ])
+    assert html_out.count('class="orb-panel"') == 3
+    assert "2026-11-18" in html_out
+    assert 'class="orb-up"' in html_out
+    assert TOKENS["up"] in html_out
+    assert "LONG" in html_out
+    assert "+1.50R" in html_out
+    assert "target hit &lt;b&gt;" in html_out
+    assert "<b>" not in html_out
+    assert "target" in html_out
+    short = html_out.split("2026-11-19", 1)[1].split("2026-11-17", 1)[0]
+    assert 'class="orb-down"' in short
+    assert TOKENS["down"] in short
+    assert "SHORT" in short
+    assert "-0.50R" in short
+    assert "stopped" in short
+    reject = html_out.split("2026-11-17", 1)[1]
+    assert 'class="orb-muted"' in reject
+    assert "—" in reject
+    assert "stop_too_wide" in reject
+    assert "reject" in reject
+    assert review_rows_html([]) == ""
+
+
+def test_review_tab_replaces_dataframe():
+    review = inspect.getsource(main).split("with tab_review:", 1)[1]
+    assert "_review_tab()" in review
+    assert "_df" not in review
+    assert "DataFrame" not in review
+    assert "st.info" not in review
+    src = inspect.getsource(_review_tab)
+    assert "manual_review_pack.json" in src
+    assert "st.caption" in src
+    assert "python -m orb_pullback.backtest" in src
+    assert "review_rows_html" in src
+    assert "st.dataframe" not in src
+    assert "st.info" not in src

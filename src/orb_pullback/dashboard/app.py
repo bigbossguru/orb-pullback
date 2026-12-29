@@ -21,6 +21,7 @@ from orb_pullback.dashboard.chart_theme import (
 from orb_pullback.dashboard.formatters import (
     live_chart_caption,
     pick_live_chart_day,
+    review_row,
     summarize_order,
     summarize_position,
 )
@@ -648,6 +649,62 @@ def _params_tab(cfg: dict) -> None:
     st.markdown(params_tab_html(cfg, digest=h, locked_ok=locked_ok), unsafe_allow_html=True)
 
 
+def _side_chip(kind: str, label: str) -> str:
+    safe = html.escape(label)
+    if kind == "long":
+        tone = TOKENS["up"]
+        css = "orb-up"
+    elif kind == "short":
+        tone = TOKENS["down"]
+        css = "orb-down"
+    else:
+        return f'<span class="orb-muted">{safe}</span>'
+    return (
+        f'<span class="{css}" style="background:{tone}22;border:1px solid {tone};'
+        f'padding:1px 6px;border-radius:3px;font-size:11px;letter-spacing:0.06em;">{safe}</span>'
+    )
+
+
+def _r_class(r_text: str) -> str:
+    if r_text.startswith("+"):
+        return "orb-up"
+    if r_text.startswith("-"):
+        return "orb-down"
+    return "orb-muted"
+
+
+def review_rows_html(items: list[dict]) -> str:
+    """Display-only review cards. Does not score or filter the pack."""
+    cards: list[str] = []
+    for item in items:
+        row = review_row(item)
+        cards.append(
+            '<div class="orb-panel" style="margin-bottom:8px;display:flex;align-items:center;gap:12px;">'
+            f'<span style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
+            f'{html.escape(row["date"])}</span>'
+            f'{_side_chip(row["side_kind"], row["side_label"])}'
+            f'<span class="{_r_class(row["r_text"])}" style="font-family:ui-monospace,Consolas,monospace;">'
+            f'{html.escape(row["r_text"])}</span>'
+            f'<span style="flex:1;color:{TOKENS["muted"]};">{html.escape(row["note"])}</span>'
+            f'<span style="color:{TOKENS["muted2"]};">{html.escape(row["exit_text"])}</span>'
+            "</div>"
+        )
+    return "".join(cards)
+
+
+def _review_tab() -> None:
+    pack = _reports() / "manual_review_pack.json"
+    if not pack.exists():
+        st.caption("Пакет появится после `python -m orb_pullback.backtest`")
+        return
+    data = json.loads(pack.read_text(encoding="utf-8"))
+    items = data.get("items") or []
+    st.caption(f"{data.get('note', '')} · {len(items)} items")
+    body = review_rows_html(items)
+    if body:
+        st.markdown(body, unsafe_allow_html=True)
+
+
 def main() -> None:
     st.set_page_config(page_title="ORB-Pullback", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(inject_css(), unsafe_allow_html=True)
@@ -665,13 +722,7 @@ def main() -> None:
     with tab_params:
         _params_tab(cfg)
     with tab_review:
-        pack = _reports() / "manual_review_pack.json"
-        if pack.exists():
-            data = json.loads(pack.read_text(encoding="utf-8"))
-            st.write(data.get("note"))
-            _df(pd.DataFrame(data.get("items", [])))
-        else:
-            st.info("Пакет появится после `python -m orb_pullback.backtest`")
+        _review_tab()
 
 
 if __name__ == "__main__":
