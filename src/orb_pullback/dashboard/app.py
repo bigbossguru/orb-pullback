@@ -23,6 +23,7 @@ from orb_pullback.dashboard.formatters import (
     summarize_order,
     summarize_position,
 )
+from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
@@ -175,10 +176,11 @@ def _stats_block(sample: str, instrument: str) -> None:
     st.subheader(f"Статистика — {sample}")
     if summary and summary.get("frequency_note"):
         st.caption(summary["frequency_note"])
+    if sample == "forward" and instrument != "MNQ":
+        st.info("Forward-вердикт и официальная выборка — только MNQ (§9).")
 
     if metrics is None:
         st.info("Нет сделок в этой выборке")
-        vtext = "Недостаточно данных"
     else:
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("N", metrics.n)
@@ -187,21 +189,31 @@ def _stats_block(sample: str, instrument: str) -> None:
         c4.metric("PF", f"{metrics.profit_factor:.2f}")
         c5.metric("DD (R)", f"{metrics.max_dd_r:.2f}")
         st.caption(f"95% CI E: [{metrics.ci_low:.3f}, {metrics.ci_high:.3f}] · loss streak {metrics.max_loss_streak}")
-        if sample == "forward":
+        if sample == "forward" and instrument == "MNQ":
             vtext = verdict(metrics, cfg)
+        elif sample == "forward":
+            vtext = None
         else:
             vtext = "История — выводы о матожидании запрещены (§9.1)"
         if metrics.n < cfg["verdict"]["min_forward_trades_mnq"]:
             st.warning("Недостаточно данных")
-        st.write("Вердикт:", vtext)
-        if trades:
-            curve = pd.Series([t.r_multiple for t in trades]).cumsum()
-            st.line_chart(curve.rename("equity_R"))
-            df = pd.read_csv(path)
-            st.dataframe(df, use_container_width=True)
+        if vtext:
+            st.write("Вердикт:", vtext)
 
-    if funnel:
-        st.write("Воронка:", funnel.get("funnel", funnel))
+    if trades or funnel:
+        left, right = st.columns([3, 1])
+        with left:
+            if trades:
+                curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
+                st.line_chart(curve)
+        with right:
+            if funnel:
+                stages = normalize_funnel_stages(funnel)
+                st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
+
+    if trades and path.exists():
+        with st.expander("All trades"):
+            _df(pd.read_csv(path))
 
 
 def _day_view(instrument: str, sample: str, d: date) -> None:
@@ -301,6 +313,18 @@ def _atr_filter_text(ann: dict | None) -> str:
     return f"{atr_s} / {filt_s}"
 
 
+def _apply_trade_day_jump(jump_key: str, date_key: str, dates: list[date]) -> None:
+    pick = st.session_state.get(jump_key)
+    if not pick or pick == "—":
+        return
+    jumped = date.fromisoformat(str(pick))
+    if jumped in dates:
+        st.session_state[date_key] = jumped
+        st.session_state.pop(f"{jump_key}_missing", None)
+    else:
+        st.session_state[f"{jump_key}_missing"] = jumped.isoformat()
+
+
 def _sample_tab(sample: str, cfg: dict) -> None:
     instruments = list(cfg["instruments"])
     instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
@@ -310,18 +334,41 @@ def _sample_tab(sample: str, cfg: dict) -> None:
         st.warning("Нет локальных свечей")
         return
     trades_path = _reports() / f"trades_{instrument}_{sample}.csv"
-    default_i = len(dates) - 1
+    trade_dates: list[date] = []
     if trades_path.exists():
-        df = pd.read_csv(trades_path)
-        if not df.empty:
-            last = date.fromisoformat(str(df.iloc[-1]["date"]))
+        tdf = pd.read_csv(trades_path)
+        if not tdf.empty and "date" in tdf.columns:
+            trade_dates = sorted({date.fromisoformat(str(x)) for x in tdf["date"].tolist()})
+
+    date_key = f"date_{sample}_{instrument}"
+    jump_key = f"jump_{sample}_{instrument}"
+    if date_key not in st.session_state or st.session_state[date_key] not in dates:
+        default = dates[-1]
+        if trade_dates:
+            last = trade_dates[-1]
             if last in dates:
-                default_i = dates.index(last)
-    d = st.selectbox("Дата", dates, index=default_i, key=f"date_{sample}")
+                default = last
+        st.session_state[date_key] = default
+
+    jump_col, date_col = st.columns(2)
+    with jump_col:
+        if trade_dates:
+            st.selectbox(
+                "Перейти к дню сделки",
+                options=["—"] + [d.isoformat() for d in trade_dates],
+                key=jump_key,
+                on_change=_apply_trade_day_jump,
+                args=(jump_key, date_key, dates),
+            )
+        missing = st.session_state.get(f"{jump_key}_missing")
+        if missing:
+            st.warning(f"Нет свечей за {missing}")
+    with date_col:
+        d = st.selectbox("Дата", dates, key=date_key)
     if trades_path.exists():
-        df = pd.read_csv(trades_path)
-        day_rows = df[df["date"] == d.isoformat()]
-        if not day_rows.empty:
+        tdf = pd.read_csv(trades_path)
+        day_rows = tdf[tdf["date"].astype(str) == d.isoformat()] if not tdf.empty else tdf
+        if day_rows is not None and not day_rows.empty:
             st.write("Сделки дня:")
             _df(day_rows)
     _day_view(instrument, sample if sample == "forward" else "history", d)
