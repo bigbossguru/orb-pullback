@@ -77,7 +77,22 @@ def write_rejects(path: Path, rejects: list[Reject], instrument: str, *, append:
 
         old = pd.read_csv(path).to_dict(orient="records")
         lines = old + lines
-    atomic_write_text(path, _csv_string(fields, lines))
+    # Crash-safe: append-before-lock can retry — keep first occurrence of each key.
+    seen: set[tuple[str, str, str, str, str]] = set()
+    uniq: list[dict] = []
+    for row in lines:
+        key = (
+            str(row.get("date", "")),
+            str(row.get("stage", "")),
+            str(row.get("reason", "")),
+            str(row.get("detail", "")),
+            str(row.get("instrument", "")),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(row)
+    atomic_write_text(path, _csv_string(fields, uniq))
 
 
 def _csv_string(fields: list[str], rows: list[dict]) -> str:

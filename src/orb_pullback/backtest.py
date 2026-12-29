@@ -151,7 +151,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
         _, missing = align_to_grid(day5, d)
         if missing:
             cal.mark_missing_bars(d)
-        if detect_roll_for_session(instrument, d, day5):
+        if detect_roll_for_session(instrument, d, day5, try_fetch_front=True):
             cal.mark_roll_day(d)
 
     atr_eligible_all = [d for d in dates if not cal.is_excluded(d, "atr")[0]]

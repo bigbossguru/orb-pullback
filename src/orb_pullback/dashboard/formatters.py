@@ -71,6 +71,20 @@ def summarize_position(pos: dict | None) -> str:
     return side
 
 
+def format_last_bar(value: object) -> str:
+    """Compact last-bar label for KPI tiles (avoids ISO overflow)."""
+    if value is None or value == "" or value == "—":
+        return "—"
+    text = str(value).strip()
+    if "T" in text:
+        time_part = text.split("T", 1)[1]
+        if len(time_part) >= 5 and time_part[2] == ":":
+            return time_part[:5]
+    if len(text) > 12:
+        return text[-8:]
+    return text
+
+
 def review_row(item: dict[str, Any]) -> dict[str, str]:
     side_raw = str(item.get("side") or "").lower()
     if side_raw.startswith("l"):

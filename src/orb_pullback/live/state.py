@@ -31,6 +31,8 @@ class LiveState:
     data_status: str = "starting"
     message: str = ""
     gap_block_entries: bool = False
+    # Sticks for the session after stale feed or grid hole (§8.3); not cleared by bar resume alone.
+    outage_latch: bool = False
     marked_for_review: list[str] = field(default_factory=list)
     live_vs_recalc_diffs: list[dict[str, Any]] = field(default_factory=list)
     last_candle_topup: str | None = None

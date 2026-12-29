@@ -1,0 +1,18 @@
+[theme]
+base = "dark"
+primaryColor = "#f0b429"
+backgroundColor = "#0b0d10"
+secondaryBackgroundColor = "#0e1116"
+textColor = "#e6edf3"
+font = "monospace"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+# Collapse Streamlit top chrome; dashboard CSS also zeros stHeader.

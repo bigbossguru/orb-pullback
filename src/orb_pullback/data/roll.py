@@ -83,14 +83,59 @@ def find_roll_moment(
     return None
 
 
-def detect_roll_for_session(instrument: str, session_date: date, df_5m: pd.DataFrame) -> bool:
+def _in_expiration_week(session_date: date) -> bool:
+    from orb_pullback.calendar_events import expiration_week_dates
+
+    return session_date in expiration_week_dates(session_date.year)
+
+
+def detect_roll_for_session(
+    instrument: str,
+    session_date: date,
+    df_5m: pd.DataFrame,
+    *,
+    front_df: pd.DataFrame | None = None,
+    try_fetch_front: bool = False,
+) -> bool:
+    """
+    §3.3: known day, intrasession jump, or continuous vs new-contract ticker compare.
+
+    Pass `front_df` in tests / when already fetched. Set `try_fetch_front=True`
+    during expiry weeks so live/backtest can detect quiet splices while Yahoo
+    still serves the front contract (expired tickers 404 later).
+    """
     if (instrument.upper(), session_date) in KNOWN_INTRASESSION_ROLLS:
         return True
     if detect_intrasession_jump(df_5m, session_date):
         return True
-    # Optional front-contract compare is expensive and often 404 once Yahoo drops
-    # expired symbols — jump/known-day heuristics above are the primary path.
-    return False
+
+    continuous = filter_rth(df_5m, session_date)
+    if continuous.empty:
+        return False
+
+    front = front_df
+    if front is None and try_fetch_front and _in_expiration_week(session_date):
+        try:
+            ticker = front_month_yahoo(instrument, session_date)
+            # Narrow window around the session — avoid pulling months of 5m.
+            front = fetch_history(
+                ticker,
+                "5m",
+                start=session_date - timedelta(days=1),
+                end=session_date + timedelta(days=1),
+            )
+        except Exception:  # noqa: BLE001 — Yahoo often 404s expired contracts
+            front = None
+
+    if front is None or front.empty:
+        return False
+
+    front_day = filter_rth(front, session_date)
+    if front_day.empty:
+        return False
+    moment = find_roll_moment(continuous, front_day)
+    return moment is not None
+
 
 
 def prior_close_different_contract(

@@ -16,10 +16,11 @@ from orb_pullback import __version__
 from orb_pullback.config import config_hash, load_config
 from orb_pullback.dashboard.chart_theme import (
     candlestick_series_options,
-    chart_layout,
+    chart_pane,
     volume_color,
 )
 from orb_pullback.dashboard.formatters import (
+    format_last_bar,
     live_chart_caption,
     pick_live_chart_day,
     review_row,
@@ -204,9 +205,9 @@ def _chart_payload(
         )
     return {
         "charts": [
-            {
-                "chart": chart_layout(480),
-                "series": [
+            chart_pane(
+                480,
+                [
                     {
                         "type": "Candlestick",
                         "data": candles,
@@ -215,11 +216,8 @@ def _chart_payload(
                     },
                     *lines,
                 ],
-            },
-            {
-                "chart": chart_layout(120),
-                "series": [{"type": "Histogram", "data": volumes}],
-            },
+            ),
+            chart_pane(120, [{"type": "Histogram", "data": volumes}]),
         ]
     }
 
@@ -298,16 +296,21 @@ def _stats_block(sample: str, instrument: str) -> None:
         elif plan.verdict_action == "history_disclaimer":
             st.write("Вердикт:", "История — выводы о матожидании запрещены (§9.1)")
 
-    if trades or funnel:
+    if trades and funnel:
         left, right = st.columns([3, 1])
         with left:
-            if trades:
-                curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
-                st.line_chart(curve)
+            curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
+            st.line_chart(curve)
         with right:
-            if funnel:
-                stages = normalize_funnel_stages(funnel)
-                st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
+            stages = normalize_funnel_stages(funnel)
+            st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
+    elif trades:
+        curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
+        st.line_chart(curve)
+    elif funnel:
+        # Avoid empty 3:1 column that leaves a huge blank beside the funnel.
+        stages = normalize_funnel_stages(funnel)
+        st.markdown(funnel_donuts_html(stages, width_px=320), unsafe_allow_html=True)
 
     if trades and path.exists():
         with st.expander("All trades"):
@@ -385,7 +388,13 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             st.caption("День исключён: " + ann["exclude_reason"])
 
     payload = _chart_payload(bars, vwap, or_levels, markers, stop=stop, take=take)
-    lightweight_charts_v5_component(name=f"{instrument}-{sample}-{d}", charts=payload["charts"], height=620)
+    lightweight_charts_v5_component(
+        name=f"{instrument}-{sample}-{d}",
+        charts=payload["charts"],
+        height=620,
+        configure_time_scale=True,
+        key=f"chart-{instrument}-{sample}-{d}",
+    )
 
 
 def _state_dir() -> Path:
@@ -435,12 +444,12 @@ def _apply_trade_day_jump(jump_key: str, date_key: str, dates: list[date]) -> No
 
 def _sample_tab(sample: str, cfg: dict) -> None:
     instruments = list(cfg["instruments"])
-    instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
-    _stats_block(sample, instrument)
+    # Controls first (one row) so stats/chart aren't split by mid-page dropdowns.
+    c_inst, c_date, c_jump = st.columns([1, 1, 1])
+    with c_inst:
+        instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
+
     dates = list_saved_dates(instrument, "5m")
-    if not dates:
-        st.warning("Нет локальных свечей")
-        return
     trades_path = _reports() / f"trades_{instrument}_{sample}.csv"
     trade_dates: list[date] = []
     if trades_path.exists():
@@ -450,29 +459,36 @@ def _sample_tab(sample: str, cfg: dict) -> None:
 
     date_key = f"date_{sample}_{instrument}"
     jump_key = f"jump_{sample}_{instrument}"
-    if date_key not in st.session_state or st.session_state[date_key] not in dates:
-        default = dates[-1]
-        if trade_dates:
-            last = trade_dates[-1]
-            if last in dates:
-                default = last
-        st.session_state[date_key] = default
-
-    jump_col, date_col = st.columns(2)
-    with jump_col:
-        if trade_dates:
-            st.selectbox(
-                "Перейти к дню сделки",
-                options=["—"] + [d.isoformat() for d in trade_dates],
-                key=jump_key,
-                on_change=_apply_trade_day_jump,
-                args=(jump_key, date_key, dates),
-            )
+    d: date | None = None
+    if dates:
+        if date_key not in st.session_state or st.session_state[date_key] not in dates:
+            default = dates[-1]
+            if trade_dates:
+                last = trade_dates[-1]
+                if last in dates:
+                    default = last
+            st.session_state[date_key] = default
+        with c_date:
+            d = st.selectbox("Дата", dates, key=date_key)
+        with c_jump:
+            if trade_dates:
+                st.selectbox(
+                    "День сделки",
+                    options=["—"] + [d0.isoformat() for d0 in trade_dates],
+                    key=jump_key,
+                    on_change=_apply_trade_day_jump,
+                    args=(jump_key, date_key, dates),
+                )
         missing = st.session_state.get(f"{jump_key}_missing")
         if missing:
             st.warning(f"Нет свечей за {missing}")
-    with date_col:
-        d = st.selectbox("Дата", dates, key=date_key)
+    else:
+        st.warning("Нет локальных свечей")
+
+    _stats_block(sample, instrument)
+
+    if d is None:
+        return
     if trades_path.exists():
         tdf = pd.read_csv(trades_path)
         day_rows = tdf[tdf["date"].astype(str) == d.isoformat()] if not tdf.empty else tdf
@@ -493,13 +509,13 @@ def _live_tab(cfg: dict) -> None:
         delay = not_for_trade
     st.markdown(
         (
-            '<div class="orb-panel">'
-            "<strong>ORB-PULLBACK</strong> "
-            f'<span class="orb-muted">v{html.escape(str(__version__))}</span> '
-            '<span class="orb-up">LIVE</span> '
-            f'<span class="orb-muted">{html.escape(instrument)} paper</span> '
-            f"<code>{html.escape(short_hash)}</code> "
-            f'<span class="orb-muted">{html.escape(delay)}</span>'
+            '<div class="orb-panel orb-topbar">'
+            '<span class="orb-brand">ORB-PULLBACK</span>'
+            f'<span class="orb-muted">v{html.escape(str(__version__))}</span>'
+            '<span class="orb-live-pill">● LIVE</span>'
+            f'<span class="orb-muted">{html.escape(instrument)} · paper</span>'
+            f'<span class="orb-muted2">config <span class="orb-accent">{html.escape(short_hash)}</span></span>'
+            f'<span class="orb-delay">{html.escape(delay)}</span>'
             "</div>"
         ),
         unsafe_allow_html=True,
@@ -565,22 +581,59 @@ def _live_tab(cfg: dict) -> None:
         lambda sample, day: load_day_annotation(instrument, sample, day),
     ) or {}
 
-    k1, k2, k3, k4, k5, k6 = st.columns(6)
-    k1.metric("Status", status)
-    k2.metric("Phase", phase)
-    k3.metric("Day R", day_r)
-    k4.metric("Position", summarize_position(position))
-    k5.metric("ATR / filter", _atr_filter_text(ann))
-    k6.metric("Last bar", str(last_bar)[-19:])
+    day_r_text = html.escape(str(day_r))
+    day_r_cls = "orb-kpi-value"
+    try:
+        if float(day_r) > 0:
+            day_r_cls = "orb-kpi-value orb-up"
+        elif float(day_r) < 0:
+            day_r_cls = "orb-kpi-value orb-down"
+    except (TypeError, ValueError):
+        pass
+    status_cls = "orb-kpi-value orb-up" if str(status).lower() in {"ok", "live", "ready"} else "orb-kpi-value"
+    pos_text = html.escape(summarize_position(position))
+    atr_text = html.escape(_atr_filter_text(ann))
+    last_text = html.escape(format_last_bar(last_bar))
+    st.markdown(
+        (
+            '<div class="orb-kpi-grid">'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">Status</div>'
+            f'<div class="{status_cls}">{html.escape(str(status))}</div></div>'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">Phase</div>'
+            f'<div class="orb-kpi-value">{html.escape(str(phase))}</div></div>'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">Day PnL</div>'
+            f'<div class="{day_r_cls}">{day_r_text}</div></div>'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">Position</div>'
+            f'<div class="orb-kpi-value">{pos_text}</div></div>'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">ATR / Filter</div>'
+            f'<div class="orb-kpi-value">{atr_text}</div></div>'
+            f'<div class="orb-kpi"><div class="orb-kpi-label">Last Bar</div>'
+            f'<div class="orb-kpi-value">{last_text}</div></div>'
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
 
     raw_order = state_data.get("order") or state_data.get("setup") or hb_data.get("order") or hb_data.get("setup")
     order = raw_order if isinstance(raw_order, dict) else None
     message = hb_data.get("message") or state_data.get("message") or "—"
-    col_order, col_msg = st.columns(2)
-    col_order.markdown(
-        f"**Setup / order**\n\n{summarize_order(order, in_position=bool(position))}"
+    setup_text = html.escape(summarize_order(order, in_position=bool(position)))
+    msg_text = html.escape(str(message))
+    st.markdown(
+        (
+            '<div class="orb-context-grid">'
+            '<div class="orb-panel">'
+            f'<div class="orb-kpi-label">Setup / Order</div>'
+            f'<div class="orb-muted2" style="margin-top:6px;">{setup_text}</div>'
+            "</div>"
+            '<div class="orb-panel">'
+            f'<div class="orb-kpi-label">Message</div>'
+            f'<div class="orb-muted2" style="margin-top:6px;">{msg_text}</div>'
+            "</div>"
+            "</div>"
+        ),
+        unsafe_allow_html=True,
     )
-    col_msg.markdown(f"**Message**\n\n{message}")
 
     if chart_day is not None:
         st.caption(live_chart_caption(chart_day, session_day, fallback=chart_fallback))
@@ -623,17 +676,15 @@ def _metric_tile(label: str, value: str, *, accent: bool = False) -> str:
     edge = f"border-left:3px solid {TOKENS['accent']};" if accent else ""
     return (
         f'<div class="orb-panel" style="{edge}">'
-        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;text-transform:uppercase;">'
-        f"{html.escape(label)}</div>"
-        f'<div style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;font-size:18px;margin-top:4px;">'
-        f"{html.escape(value)}</div>"
+        f'<div class="orb-kpi-label">{html.escape(label)}</div>'
+        f'<div class="orb-tile-value orb-mono">{html.escape(value)}</div>'
         f"</div>"
     )
 
 
 def _tile_grid(tiles: list[str], columns: int) -> str:
     return (
-        f'<div style="display:grid;grid-template-columns:repeat({columns},minmax(0,1fr));gap:10px;margin:8px 0 14px;">'
+        f'<div class="orb-tile-grid" style="grid-template-columns:repeat({columns},minmax(0,1fr));">'
         f"{''.join(tiles)}</div>"
     )
 
@@ -656,19 +707,17 @@ def _session_timeline(session: dict) -> str:
     for i, (label, value) in enumerate(_session_nodes(session)):
         if i:
             parts.append(
-                f'<div style="flex:1;height:1px;background:{TOKENS["border"]};min-width:12px;margin-bottom:16px;"></div>'
+                f'<div style="flex:1;height:1px;background:{TOKENS["border"]};min-width:12px;margin-bottom:14px;"></div>'
             )
         parts.append(
             "<div>"
-            f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.04em;text-transform:uppercase;">'
-            f"{html.escape(label)}</div>"
-            f'<div style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
-            f"{html.escape(value)}</div>"
+            f'<div class="orb-kpi-label">{html.escape(label)}</div>'
+            f'<div class="orb-mono" style="color:{TOKENS["text"]};margin-top:2px;">{html.escape(value)}</div>'
             "</div>"
         )
     return (
-        '<div class="orb-panel" style="margin-bottom:14px;">'
-        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;margin-bottom:10px;">SESSION</div>'
+        '<div class="orb-panel" style="margin-bottom:10px;">'
+        '<div class="orb-section-label">SESSION</div>'
         f'<div style="display:flex;align-items:flex-end;gap:8px;">{"".join(parts)}</div>'
         "</div>"
     )
@@ -680,14 +729,13 @@ def _compact_rows(pairs: list[tuple[str, str]]) -> str:
         lines.append(
             f'<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;'
             f'border-bottom:1px solid {TOKENS["border"]};">'
-            f'<span style="color:{TOKENS["muted"]};">{html.escape(label)}</span>'
-            f'<span style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
-            f"{html.escape(value)}</span>"
+            f'<span class="orb-muted">{html.escape(label)}</span>'
+            f'<span class="orb-mono" style="color:{TOKENS["text"]};">{html.escape(value)}</span>'
             "</div>"
         )
     return (
         '<div class="orb-panel">'
-        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;margin-bottom:6px;">VERDICT</div>'
+        '<div class="orb-section-label">VERDICT</div>'
         f"{''.join(lines)}</div>"
     )
 
@@ -733,12 +781,12 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
         ("History start", _fmt_num(data.get("history_start"))),
     ]
     return (
-        f'<div class="orb-panel" style="margin-bottom:14px;">'
+        f'<div class="orb-panel" style="margin-bottom:10px;">'
         f"<strong>config</strong> <code>{html.escape(digest[:8])}</code> {badge}"
         f"</div>"
-        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;">COSTS</div>'
+        '<div class="orb-section-label">COSTS</div>'
         f"{_tile_grid(cost_tiles, 3)}"
-        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;">FILTERS</div>'
+        '<div class="orb-section-label">FILTERS</div>'
         f"{_tile_grid(filter_tiles, 4)}"
         f"{_session_timeline(cfg.get('session') or {})}"
         f"{_compact_rows(rows)}"
@@ -781,14 +829,12 @@ def review_rows_html(items: list[dict]) -> str:
     for item in items:
         row = review_row(item)
         cards.append(
-            '<div class="orb-panel" style="margin-bottom:8px;display:flex;align-items:center;gap:12px;">'
-            f'<span style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
-            f'{html.escape(row["date"])}</span>'
+            '<div class="orb-panel orb-review-card">'
+            f'<span class="orb-mono" style="color:{TOKENS["text"]};">{html.escape(row["date"])}</span>'
             f'{_side_chip(row["side_kind"], row["side_label"])}'
-            f'<span class="{_r_class(row["r_text"])}" style="font-family:ui-monospace,Consolas,monospace;">'
-            f'{html.escape(row["r_text"])}</span>'
-            f'<span style="flex:1;color:{TOKENS["muted"]};">{html.escape(row["note"])}</span>'
-            f'<span style="color:{TOKENS["muted2"]};">{html.escape(row["exit_text"])}</span>'
+            f'<span class="orb-mono {_r_class(row["r_text"])}">{html.escape(row["r_text"])}</span>'
+            f'<span class="orb-review-note" title="{html.escape(row["note"])}">{html.escape(row["note"])}</span>'
+            f'<span class="orb-muted2">{html.escape(row["exit_text"])}</span>'
             "</div>"
         )
     return "".join(cards)

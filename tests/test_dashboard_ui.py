@@ -16,7 +16,12 @@ from orb_pullback.dashboard.app import (
     review_rows_html,
     stats_display,
 )
-from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
+from orb_pullback.dashboard.chart_theme import (
+    candlestick_series_options,
+    chart_layout,
+    chart_pane,
+    volume_color,
+)
 from orb_pullback.dashboard.formatters import (
     live_chart_caption,
     pick_live_chart_day,
@@ -45,6 +50,15 @@ def test_inject_css_contains_bg_and_hides_toolbar_noise():
     css = inject_css()
     assert TOKENS["bg"] in css
     assert "stApp" in css
+    assert "stToolbar" in css
+    assert "#MainMenu" in css
+    assert "stHeader" in css
+    assert "height: 0" in css
+    assert "ui-monospace" in css
+    assert "orb-kpi-grid" in css
+    assert "stVerticalBlock" in css
+    assert "tab-highlight" in css
+    assert "orb-review-note" in css
 
 
 def test_normalize_funnel_stages_from_mnq_shape():
@@ -70,9 +84,13 @@ def test_normalize_funnel_stages_from_mnq_shape():
 
 def test_chart_layout_is_dark():
     layout = chart_layout(480)
-    assert layout["height"] == 480
+    assert "height" not in layout
+    assert layout["layout"]["background"]["type"] == "solid"
     assert layout["layout"]["background"]["color"] == TOKENS["bg"]
     assert layout["layout"]["textColor"] == TOKENS["muted2"]
+    pane = chart_pane(480, [])
+    assert pane["height"] == 480
+    assert "height" not in pane["chart"]
 
 
 def test_candlestick_colors_match_tokens():
@@ -140,6 +158,14 @@ def test_summarize_position_flat_and_side():
     assert summarize_position({"side": "short"}) == "SHORT"
 
 
+def test_format_last_bar_compacts_iso():
+    from orb_pullback.dashboard.formatters import format_last_bar
+
+    assert format_last_bar("2026-12-29T15:55:00-05:00") == "15:55"
+    assert format_last_bar("—") == "—"
+    assert format_last_bar(None) == "—"
+
+
 def test_review_row_reject():
     row = review_row({
         "kind": "reject",
@@ -165,7 +191,11 @@ def test_chart_payload_uses_dark_pascal_series():
     payload = _chart_payload(bars, vwap, levels, markers=[], stop=0.8, take=3.0)
     charts = payload["charts"]
     assert charts[0]["chart"]["layout"]["background"]["color"] == TOKENS["bg"]
-    assert charts[1]["chart"]["height"] == 120
+    assert charts[0]["chart"]["layout"]["background"]["type"] == "solid"
+    assert charts[0]["height"] == 480
+    assert charts[1]["height"] == 120
+    assert "height" not in charts[0]["chart"]
+    assert "height" not in charts[1]["chart"]
     candle = charts[0]["series"][0]
     assert candle["type"] == "Candlestick"
     assert candle["options"] == candlestick_series_options()
@@ -267,9 +297,11 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert "abcdef12" in locked
     assert 'class="orb-up">locked</span>' in locked
     assert "unlocked" not in locked
-    assert locked.count('class="orb-panel"') >= 4
-    assert TOKENS["accent"] in locked
-    assert TOKENS["muted"] in locked
+    assert locked.count("orb-panel") >= 4
+    assert TOKENS["accent"] in locked  # filter tile accent border
+    assert "orb-section-label" in locked
+    assert "orb-tile-grid" in locked
+    assert "orb-mono" in locked
     for label in ("Slippage", "Commission", "Point value", "MNQ", "OR width", "Impulse body", "Touch", "Reward"):
         assert label in locked
     assert ">1<" in locked or ">1</" in locked
@@ -362,17 +394,18 @@ def test_review_rows_html_cards():
             "detail": "signal:stop_too_wide",
         },
     ])
-    assert html_out.count('class="orb-panel"') == 3
+    assert html_out.count("orb-review-card") == 3
     assert "2026-11-18" in html_out
-    assert 'class="orb-up"' in html_out
-    assert TOKENS["up"] in html_out
+    assert "orb-up" in html_out
+    assert TOKENS["up"] in html_out  # side chip tone
     assert "LONG" in html_out
     assert "+1.50R" in html_out
     assert "target hit &lt;b&gt;" in html_out
     assert "<b>" not in html_out
     assert "target" in html_out
+    assert "orb-review-note" in html_out
     short = html_out.split("2026-11-19", 1)[1].split("2026-11-17", 1)[0]
-    assert 'class="orb-down"' in short
+    assert "orb-down" in short
     assert TOKENS["down"] in short
     assert "SHORT" in short
     assert "-0.50R" in short

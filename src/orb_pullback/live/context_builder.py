@@ -61,7 +61,7 @@ def build_day_context(
     cal = EventCalendar()
     tick = float(cfg["instruments"][instrument]["tick_size"])
 
-    if not cal.has_news_calendar():
+    if not cal.has_news_calendar() or not cal.news_covers_session(session_date):
         ctx = DayContext(
             session_date=session_date,
             atr=0.0,
@@ -101,7 +101,7 @@ def build_day_context(
         _, missing = align_to_grid(day, d)
         if missing:
             cal.mark_missing_bars(d)
-        if detect_roll_for_session(instrument, d, day):
+        if detect_roll_for_session(instrument, d, day, try_fetch_front=True):
             cal.mark_roll_day(d)
 
     excl, reason = cal.is_excluded(session_date, "trade")
@@ -115,6 +115,20 @@ def build_day_context(
     first_gap = _first_gap_ts(q.missing_5m)
     if first_gap is not None:
         cal.mark_missing_bars(session_date)
+
+    if q.volumes_unreliable:
+        ctx = DayContext(
+            session_date=session_date,
+            atr=0.0,
+            avg_or_volume=0.0,
+            avg_slot_volume={},
+            tick_size=tick,
+            trade_allowed=False,
+            exclude_reason="volumes_unreliable",
+            first_gap_ts=first_gap,
+            gap_before_entry=False,
+        )
+        return ctx, cal, "volumes_unreliable"
 
     atr_eligible = [d for d in dates if d < session_date and not cal.is_excluded(d, "atr")[0]]
     atr = atr_for_trading_day(

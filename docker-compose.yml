@@ -21,11 +21,13 @@ services:
       - ./src:/app/src:ro
       - ./scripts:/app/scripts:ro
       - ./tests:/app/tests:ro
+      - ./.streamlit:/app/.streamlit:ro
     environment:
       ORB_CONFIG: /app/config/config.yaml
       YF_CACHE_DIR: /app/data/cache/yfinance
       TZ: America/New_York
       PYTHONPATH: /app/src
+      STREAMLIT_THEME_BASE: dark
     healthcheck:
       test:
         [
@@ -56,9 +58,6 @@ services:
       YF_CACHE_DIR: /app/data/cache/yfinance
       TZ: America/New_York
       PYTHONPATH: /app/src
-    depends_on:
-      dashboard:
-        condition: service_started
     healthcheck:
       test:
         [

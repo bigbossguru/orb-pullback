@@ -20,6 +20,7 @@ from orb_pullback.data.session import ET, align_to_grid, filter_rth
 from orb_pullback.data.store import list_saved_dates, save_session
 from orb_pullback.day_runner import run_day
 from orb_pullback.live.context_builder import build_day_context, eligible_trade_session_count
+from orb_pullback.live.guards import apply_live_entry_guards, mark_drawdown_warn
 from orb_pullback.live.state import (
     LiveState,
     forward_lock_path,
@@ -31,6 +32,7 @@ from orb_pullback.live.state import (
 )
 from orb_pullback.report.artifacts import save_day_annotation
 from orb_pullback.report.journals import write_rejects, write_trades
+from orb_pullback.signals.engine import DayContext
 from orb_pullback.signals.types import Trade
 
 
@@ -70,15 +72,17 @@ def _rules_lock_start_date() -> date | None:
 
 
 def _record_unrecoverable(session_date: date, instrument: str, reason: str) -> None:
+    from orb_pullback.atomic_io import atomic_write_text
+
     cfg = load_config()
     unrec = Path(cfg["paths"]["reports_dir"]) / "unrecoverable_days.csv"
     line = f"{session_date.isoformat()},{instrument},{reason}\n"
     if not unrec.exists():
-        unrec.write_text("date,instrument,reason\n" + line, encoding="utf-8")
-    else:
-        text = unrec.read_text(encoding="utf-8")
-        if session_date.isoformat() not in text:
-            unrec.write_text(text + line, encoding="utf-8")
+        atomic_write_text(unrec, "date,instrument,reason\n" + line)
+        return
+    text = unrec.read_text(encoding="utf-8")
+    if session_date.isoformat() not in text:
+        atomic_write_text(unrec, text + line)
 
 
 def _archive_forward_on_rules_mismatch() -> None:
@@ -173,6 +177,8 @@ def _append_forward_trade(trade: Trade, instrument: str) -> None:
     key = trade.entry_time.isoformat()
     existing = [t for t in existing if t.entry_time.isoformat() != key]
     existing.append(trade)
+    warn_r = float(cfg["limits"]["drawdown_warn_r"])
+    mark_drawdown_warn(existing, warn_r=warn_r)
     write_trades(path, existing, instrument, sample="forward")
 
 
@@ -261,6 +267,8 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
     day_run.sample = "forward"
     save_day_annotation(day_run)
 
+    warn_r = float(cfg["limits"]["drawdown_warn_r"])
+    mark_drawdown_warn(day_run.trades, warn_r=warn_r)
     for t in day_run.trades:
         _append_forward_trade(t, instrument)
 
@@ -306,6 +314,9 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
 
 def _update_live_from_day_run(state: LiveState, day_run) -> None:
     """Replay closed trades, then open position or clear dead orders (§8.3)."""
+    cfg = load_config()
+    warn_r = float(cfg["limits"]["drawdown_warn_r"])
+    mark_drawdown_warn(day_run.trades, warn_r=warn_r)
     for t in day_run.trades:
         entry_key = t.entry_time.isoformat()
         if any(x.get("entry_time") == entry_key for x in state.trades_today):
@@ -327,6 +338,14 @@ def _update_live_from_day_run(state: LiveState, day_run) -> None:
         )
         if t.pnl_dollars > 0:
             state.won_today = True
+
+    peak = 0.0
+    cum = 0.0
+    for row in state.trades_today:
+        cum += float(row["r_multiple"])
+        peak = max(peak, cum)
+        if peak - cum >= warn_r and "DD_WARN_10R" not in str(row.get("marked") or ""):
+            row["marked"] = (str(row.get("marked") or "") + "|DD_WARN_10R").strip("|")
 
     state.trades_count = len(state.trades_today)
     state.day_pnl_r = sum(float(x["r_multiple"]) for x in state.trades_today)
@@ -491,17 +510,21 @@ def poll_once(state: LiveState) -> LiveState:
     if not day1_raw.empty:
         state.last_bar_1m = day1_raw.index[-1].isoformat()
 
-    # Stale data check
+    # Stale / gap checks — latch sticks for the session (§8.3).
+    stale_now = False
     stale_min = int(cfg["live"]["stale_data_warn_minutes"])
     if in_rth and not closed5.empty:
         age = (now - closed5.index[-1].to_pydatetime()).total_seconds() / 60.0
         if age > stale_min:
-            state.gap_block_entries = True
+            stale_now = True
             state.data_status = "stale"
             state.message = f"no new bars >{stale_min}m — new entries blocked"
             log.warning(state.message)
+            tag = f"stale:{session_date}"
+            if tag not in state.marked_for_review:
+                state.marked_for_review.append(tag)
+                state.marked_for_review = state.marked_for_review[-20:]
         else:
-            state.gap_block_entries = False
             state.data_status = "ok"
     elif in_rth and closed5.empty:
         state.data_status = "waiting_bars"
@@ -510,6 +533,22 @@ def poll_once(state: LiveState) -> LiveState:
         state.data_status = state.data_status or "ok"
 
     if closed5.empty:
+        if in_rth:
+            # No closed bars during RTH counts as stale/outage for entry latch.
+            apply_live_entry_guards(
+                DayContext(
+                    session_date=session_date,
+                    atr=0.0,
+                    avg_or_volume=0.0,
+                    avg_slot_volume={},
+                    tick_size=float(cfg["instruments"][instrument]["tick_size"]),
+                    trade_allowed=False,
+                ),
+                state,
+                volumes_unreliable=False,
+                stale_now=True,
+                missing_closed=False,
+            )
         save_state(state)
         save_heartbeat(
             {
@@ -519,6 +558,7 @@ def poll_once(state: LiveState) -> LiveState:
                 "session_date": state.session_date,
                 "last_bar": state.last_closed_5m,
                 "day_pnl_r": state.day_pnl_r,
+                "outage_latch": state.outage_latch,
                 "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
                 "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
                 "config_hash": config_hash(),
@@ -531,14 +571,11 @@ def poll_once(state: LiveState) -> LiveState:
     _, missing = align_to_grid(closed5, session_date, through=grid_so_far[-1])
     missing_closed = list(missing)
     if missing_closed:
-        state.gap_block_entries = True
         state.message = f"gap in history ({len(missing_closed)} bars) — entries after hole blocked"
         tag = f"gap:{session_date}"
         if tag not in state.marked_for_review:
             state.marked_for_review.append(tag)
             state.marked_for_review = state.marked_for_review[-20:]
-    else:
-        state.gap_block_entries = False
 
     session_complete = now.time() >= dtime.fromisoformat(cfg["session"]["post_session_recalc_after"])
     ctx, _, block = build_day_context(
@@ -552,9 +589,19 @@ def poll_once(state: LiveState) -> LiveState:
     if missing_closed and ctx.first_gap_ts is None:
         ctx.first_gap_ts = missing_closed[0].to_pydatetime()
 
+    volumes_unreliable = block == "volumes_unreliable"
+    ctx, guard_reason = apply_live_entry_guards(
+        ctx,
+        state,
+        volumes_unreliable=volumes_unreliable,
+        stale_now=stale_now,
+        missing_closed=bool(missing_closed),
+    )
     if block:
         state.message = f"blocked:{block}"
         ctx.trade_allowed = False
+    elif guard_reason:
+        state.message = f"blocked:{guard_reason}"
 
     if state.won_today or state.trades_count >= int(cfg["limits"]["max_trades_per_day"]):
         ctx.trade_allowed = False
@@ -587,6 +634,8 @@ def poll_once(state: LiveState) -> LiveState:
             "trades_today": state.trades_today,
             "day_pnl_r": state.day_pnl_r,
             "last_bar": state.last_closed_5m,
+            "outage_latch": state.outage_latch,
+            "gap_block_entries": state.gap_block_entries,
             "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
             "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
             "config_hash": config_hash(),

@@ -26,11 +26,19 @@ def build_daily_from_5m(
     roll_dates: set[date] | None = None,
 ) -> list[DailyBar]:
     """
-    Build RTH daily bars. `different_contract_from_prev` is set only from the
-    roll calendar (§3.3) — not from an overnight point gap heuristic.
+    Build RTH daily bars.
+
+    §3.3: if the previous ATR-eligible close belongs to another contract
+    (a roll fell strictly after that session and on/before this day), mark
+    `different_contract_from_prev` so True Range = high − low.
+
+    Roll days themselves are normally omitted from `dates` (ATR-excluded);
+    marking only `d in roll_dates` would never fire on the series that Wilder
+    actually uses.
     """
     bars: list[DailyBar] = []
     rolls = roll_dates or set()
+    prev_date: date | None = None
     for d in dates:
         rth = filter_rth(df_5m, d).dropna(subset=["high", "low", "close"])
         if rth.empty:
@@ -38,8 +46,13 @@ def build_daily_from_5m(
         high = float(rth["high"].max())
         low = float(rth["low"].min())
         close = float(rth["close"].iloc[-1])
-        different = d in rolls
+        if prev_date is None:
+            different = False
+        else:
+            # Any roll between previous eligible session and this one ⇒ new contract.
+            different = any(prev_date < r <= d for r in rolls)
         bars.append(DailyBar(d, high, low, close, different))
+        prev_date = d
     return bars
 
 

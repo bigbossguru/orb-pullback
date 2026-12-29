@@ -135,3 +135,9 @@ class EventCalendar:
 
     def has_news_calendar(self) -> bool:
         return bool(self._news)
+
+    def news_covers_session(self, session_date: date) -> bool:
+        """True if CSV has at least one FOMC/CPI/NFP on or after session_date (§8.3)."""
+        if not self._news:
+            return False
+        return max(self._news) >= session_date
