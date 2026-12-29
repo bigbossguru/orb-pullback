@@ -89,9 +89,16 @@ def build_day_context(
         cal.mark_missing_bars(session_date)
         excl, reason = True, "MISSING_BARS"
 
-    atr_eligible = [d for d in dates if not cal.is_excluded(d, "atr")[0]]
+    atr_eligible = [d for d in dates if d < session_date and not cal.is_excluded(d, "atr")[0]]
+    # Include prior sessions only; ATR for *today* uses the latest value after prior day.
     atr_map = atr_series_for_sessions(df5, atr_eligible, period=int(cfg["atr"]["period"]))
     atr = atr_map.get(session_date)
+    if atr is None and atr_map:
+        prior_keys = [d for d in atr_map if d <= session_date]
+        # If today not in map (intraday, not yet saved), take latest prior ATR.
+        prior_keys = [d for d in atr_map if d < session_date] or list(atr_map)
+        if prior_keys:
+            atr = atr_map[max(prior_keys)]
     avg_eligible = [d for d in dates if d < session_date and not cal.is_excluded(d, "avg_volume")[0]]
     avg_or, avg_slots = average_volumes(
         df5, avg_eligible, lookback=int(cfg["avg_volume"]["lookback_sessions"])

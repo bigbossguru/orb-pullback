@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import date, datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -250,7 +250,7 @@ def poll_once(state: LiveState) -> LiveState:
                 "message": state.message,
                 "eligible": elig,
                 "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
-                "ts_utc": datetime.utcnow().isoformat() + "Z",
+                "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
                 "last_bar": state.last_closed_5m,
             }
         )
@@ -283,7 +283,7 @@ def poll_once(state: LiveState) -> LiveState:
                 "status": "error",
                 "message": str(exc),
                 "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
-                "ts_utc": datetime.utcnow().isoformat() + "Z",
+                "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
             }
         )
         return state
@@ -323,7 +323,7 @@ def poll_once(state: LiveState) -> LiveState:
                 "last_bar": state.last_closed_5m,
                 "day_pnl_r": state.day_pnl_r,
                 "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
-                "ts_utc": datetime.utcnow().isoformat() + "Z",
+                "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
                 "config_hash": config_hash(),
             }
         )
@@ -380,7 +380,7 @@ def poll_once(state: LiveState) -> LiveState:
             "day_pnl_r": state.day_pnl_r,
             "last_bar": state.last_closed_5m,
             "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
-            "ts_utc": datetime.utcnow().isoformat() + "Z",
+            "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
             "config_hash": config_hash(),
             "eligible_sessions": elig,
         }
@@ -412,7 +412,7 @@ def main() -> None:
                 {
                     "status": "error",
                     "message": "poll exception — see logs",
-                    "ts_utc": datetime.utcnow().isoformat() + "Z",
+                    "ts_utc": datetime.now(timezone.utc).isoformat() + "Z",
                     "yahoo_delay_note": cfg["live"]["yahoo_delay_note"],
                 }
             )
