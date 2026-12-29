@@ -205,10 +205,12 @@ def _params_cfg() -> dict:
         "targets": {"reward_risk": 2.0},
         "session": {
             "rth_start": "09:30",
-            "last_entry_bar_open": "11:25",
-            "order_cancel_time": "11:30",
+            "last_impulse_bar_open": "11:15",
+            "last_signal_bar_open": "11:20",
             "flatten_bar_open": "15:55",
             "post_session_recalc_after": "16:20",
+            "last_entry_bar_open": "11:25",
+            "order_cancel_time": "11:30",
         },
         "verdict": {
             "min_forward_trades_mnq": 200,
@@ -237,10 +239,17 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert ">1<" in locked or ">1</" in locked
     assert "0.15" in locked and "0.5" in locked
     assert "0.25" in locked
-    for stamp in ("09:30", "11:25", "11:30", "15:55", "16:20"):
-        assert stamp in locked
-    assert locked.find("RTH") < locked.find("Last entry") < locked.find("Flatten") < locked.find("Recalc")
-    assert "Last impulse" not in locked
+    timeline = locked.split("SESSION", 1)[1].split("VERDICT", 1)[0]
+    for stamp in ("09:30", "11:15", "11:20", "15:55", "16:20"):
+        assert stamp in timeline
+    assert "11:25" not in timeline
+    assert "11:30" not in timeline
+    assert "Last entry" not in timeline
+    assert "Cancel" not in timeline
+    order = ("RTH", "Last impulse", "Last signal", "Flatten", "Recalc")
+    positions = [timeline.find(label) for label in order]
+    assert positions == sorted(positions)
+    assert all(pos >= 0 for pos in positions)
     for label in ("Min trades", "Min expectancy", "Min profit factor", "Max drawdown", "History start"):
         assert label in locked
     assert "2024-01-02" in locked
@@ -250,11 +259,21 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     open_lock = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=False)
     assert 'class="orb-down">unlocked / mismatch</span>' in open_lock
 
-    cfg["session"]["last_impulse_bar_open"] = "11:15"
-    cfg["session"]["last_signal_bar_open"] = "11:20"
-    extra = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=True)
-    assert extra.find("RTH") < extra.find("Last impulse") < extra.find("Last signal")
-    assert "11:15" in extra and "11:20" in extra
+    cfg["session"].pop("last_impulse_bar_open")
+    cfg["session"]["last_signal_bar_open"] = ""
+    missing = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=True)
+    missing_timeline = missing.split("SESSION", 1)[1].split("VERDICT", 1)[0]
+    missing_pos = [missing_timeline.find(label) for label in order]
+    assert missing_pos == sorted(missing_pos)
+    assert all(pos >= 0 for pos in missing_pos)
+    impulse = missing_timeline.split("Last impulse", 1)[1].split("Last signal", 1)[0]
+    signal = missing_timeline.split("Last signal", 1)[1].split("Flatten", 1)[0]
+    assert "—" in impulse
+    assert "11:15" not in impulse
+    assert "—" in signal
+    assert "11:20" not in signal
+    assert "Last entry" not in missing_timeline
+    assert "Cancel" not in missing_timeline
 
 
 def test_rules_locked_reads_state_file(tmp_path, monkeypatch):

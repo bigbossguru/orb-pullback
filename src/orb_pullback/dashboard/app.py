@@ -535,19 +535,17 @@ def _tile_grid(tiles: list[str], columns: int) -> str:
     )
 
 
+_SESSION_CUTOFFS: tuple[tuple[str, str], ...] = (
+    ("rth_start", "RTH"),
+    ("last_impulse_bar_open", "Last impulse"),
+    ("last_signal_bar_open", "Last signal"),
+    ("flatten_bar_open", "Flatten"),
+    ("post_session_recalc_after", "Recalc"),
+)
+
+
 def _session_nodes(session: dict) -> list[tuple[str, str]]:
-    nodes: list[tuple[str, str]] = [("RTH", _fmt_num(session.get("rth_start")))]
-    if session.get("last_impulse_bar_open") not in (None, ""):
-        nodes.append(("Last impulse", str(session["last_impulse_bar_open"])))
-    if session.get("last_signal_bar_open") not in (None, ""):
-        nodes.append(("Last signal", str(session["last_signal_bar_open"])))
-    if session.get("last_entry_bar_open") not in (None, ""):
-        nodes.append(("Last entry", str(session["last_entry_bar_open"])))
-    if session.get("order_cancel_time") not in (None, ""):
-        nodes.append(("Cancel", str(session["order_cancel_time"])))
-    nodes.append(("Flatten", _fmt_num(session.get("flatten_bar_open"))))
-    nodes.append(("Recalc", _fmt_num(session.get("post_session_recalc_after"))))
-    return nodes
+    return [(label, _fmt_num(session.get(key))) for key, label in _SESSION_CUTOFFS]
 
 
 def _session_timeline(session: dict) -> str:
