@@ -34,9 +34,18 @@ FOMC = [
     ("2026-09-16", "meeting Sep 15-16"),
     ("2026-10-28", "meeting Oct 27-28"),
     ("2026-12-09", "meeting Dec 8-9"),
+    # 2027 — verified 2026-12-30 from federalreserve.gov/monetarypolicy/fomccalendars.htm
+    ("2027-01-27", "meeting Jan 26-27"),
+    ("2027-03-17", "meeting Mar 16-17"),
+    ("2027-04-28", "meeting Apr 27-28"),
+    ("2027-06-09", "meeting Jun 8-9"),
+    ("2027-07-28", "meeting Jul 27-28"),
+    ("2027-09-15", "meeting Sep 14-15"),
+    ("2027-10-27", "meeting Oct 26-27 Monetary Policy Strategy"),
+    ("2027-11-17", "meeting Nov 16-17"),
 ]
 
-# CPI from https://www.bls.gov/schedule/YYYY/home.htm (+ lapse revisions page)
+# CPI — verified 2026-12-30 from https://www.bls.gov/schedule/news_release/cpi.htm
 CPI = [
     "2024-01-11", "2024-02-13", "2024-03-12", "2024-04-10", "2024-05-15", "2024-06-12",
     "2024-07-11", "2024-08-14", "2024-09-11", "2024-10-10", "2024-11-13", "2024-12-11",
@@ -44,9 +53,11 @@ CPI = [
     "2025-07-15", "2025-08-12", "2025-09-11", "2025-10-24", "2025-12-18",
     "2026-01-13", "2026-02-13", "2026-03-11", "2026-04-10", "2026-05-12", "2026-06-10",
     "2026-07-14", "2026-08-12", "2026-09-11", "2026-10-14", "2026-11-10", "2026-12-10",
+    "2027-01-13", "2027-02-11", "2027-03-10", "2027-04-13", "2027-05-12", "2027-06-10",
+    "2027-07-14", "2027-08-11", "2027-09-14", "2027-10-14", "2027-11-10", "2027-12-10",
 ]
 
-# Employment Situation (NFP) from BLS schedules + lapse revisions
+# NFP — verified 2026-12-30 from https://www.bls.gov/schedule/news_release/empsit.htm
 NFP = [
     "2024-01-05", "2024-02-02", "2024-03-08", "2024-04-05", "2024-05-03", "2024-06-07",
     "2024-07-05", "2024-08-02", "2024-09-06", "2024-10-04", "2024-11-01", "2024-12-06",
@@ -54,6 +65,8 @@ NFP = [
     "2025-07-03", "2025-08-01", "2025-09-05", "2025-11-20", "2025-12-16",
     "2026-01-09", "2026-02-11", "2026-03-06", "2026-04-03", "2026-05-08", "2026-06-05",
     "2026-07-02", "2026-08-07", "2026-09-04", "2026-10-02", "2026-11-06", "2026-12-04",
+    "2027-01-08", "2027-02-05", "2027-03-05", "2027-04-02", "2027-05-07", "2027-06-04",
+    "2027-07-02", "2027-08-06", "2027-09-03", "2027-10-08", "2027-11-05", "2027-12-03",
 ]
 
 # Equity-index early close / halt days that leave RTH 9:30-16:00 incomplete.
@@ -100,7 +113,8 @@ SHORT = [
 ]
 
 FED = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
-BLS = "https://www.bls.gov/schedule/"
+BLS_CPI = "https://www.bls.gov/schedule/news_release/cpi.htm"
+BLS_NFP = "https://www.bls.gov/schedule/news_release/empsit.htm"
 
 
 def main() -> None:
@@ -108,9 +122,9 @@ def main() -> None:
     for d, note in FOMC:
         rows.append({"date": d, "event_type": "FOMC", "note": f"FOMC decision day ({note})", "source": FED})
     for d in CPI:
-        rows.append({"date": d, "event_type": "CPI", "note": "CPI release", "source": BLS})
+        rows.append({"date": d, "event_type": "CPI", "note": "CPI release", "source": BLS_CPI})
     for d in NFP:
-        rows.append({"date": d, "event_type": "NFP", "note": "Employment Situation release", "source": BLS})
+        rows.append({"date": d, "event_type": "NFP", "note": "Employment Situation release", "source": BLS_NFP})
     for d, note, src in SHORT:
         rows.append({"date": d, "event_type": "SHORT_SESSION", "note": note, "source": src})
     rows.sort(key=lambda r: (r["date"], r["event_type"]))

@@ -60,15 +60,32 @@ def test_volumes_unreliable_blocks_entries() -> None:
     assert reason == "volumes_unreliable"
 
 
-def test_calendar_requires_news_on_or_after_session() -> None:
+def test_calendar_requires_all_news_types_on_or_after_session() -> None:
     cal = EventCalendar(
         events=[
             CalendarEvent(date(2026, 12, 4), "NFP", "old", "bls"),
             CalendarEvent(date(2026, 12, 10), "CPI", "old", "bls"),
+            CalendarEvent(date(2026, 12, 9), "FOMC", "old", "fed"),
         ]
     )
-    assert calendar_is_current(cal, date(2026, 12, 10)) is True
+    # All three types cover 2026-12-04; NFP ends that day so 12-09 is not covered.
+    assert calendar_is_current(cal, date(2026, 12, 4)) is True
+    assert calendar_is_current(cal, date(2026, 12, 9)) is False
     assert calendar_is_current(cal, date(2026, 12, 30)) is False
+    # FOMC alone into 2027 is not enough — need CPI and NFP too
+    cal2 = EventCalendar(
+        events=list(cal.events)
+        + [CalendarEvent(date(2027, 1, 27), "FOMC", "2027", "fed")]
+    )
+    assert calendar_is_current(cal2, date(2026, 12, 30)) is False
+    cal3 = EventCalendar(
+        events=list(cal2.events)
+        + [
+            CalendarEvent(date(2027, 1, 13), "CPI", "need user/bls", "bls"),
+            CalendarEvent(date(2027, 1, 9), "NFP", "need user/bls", "bls"),
+        ]
+    )
+    assert calendar_is_current(cal3, date(2026, 12, 30)) is True
 
 
 def test_mark_drawdown_warn_10r() -> None:

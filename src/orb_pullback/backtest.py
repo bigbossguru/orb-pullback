@@ -252,6 +252,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
             result.funnel.days_after_filter += 1
         result.funnel.impulses += len(day_run.impulses)
         result.funnel.signals += len(day_run.setups)
+        # Orders = setups that reached the working-order / simulate stage (§8 funnel).
         result.funnel.orders += len(day_run.setups)
 
         # §6.1 strategy stats: always 1 contract.
@@ -266,9 +267,14 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
         # §6.2 account sim ledger: resize from running equity; skip when 0.
         for trade in day_run.trades:
             if trade.setup is None:
-                # Reconstruct minimal setup fields from trade for sizing.
+                # Reconstruct stop distance: reverse 1-tick adverse entry slip (§6.2 / §7).
                 from orb_pullback.signals.types import Setup
 
+                slip_pts = slip * tick
+                if trade.side == "long":
+                    entry_stop = trade.entry_price - slip_pts
+                else:
+                    entry_stop = trade.entry_price + slip_pts
                 setup_for_size = Setup(
                     date=trade.date,
                     side=trade.side,
@@ -278,7 +284,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
                     orl=trade.orl,
                     mid=(trade.orh + trade.orl) / 2,
                     width=trade.orh - trade.orl,
-                    entry_stop=trade.entry_price,  # approx; prefer linked setup
+                    entry_stop=entry_stop,
                     stop=trade.stop,
                     atr=0.0,
                 )

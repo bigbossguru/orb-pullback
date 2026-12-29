@@ -858,7 +858,7 @@ def main() -> None:
     st.markdown(inject_css(), unsafe_allow_html=True)
     cfg = load_config()
     tab_live, tab_hist, tab_fwd, tab_params, tab_review = st.tabs(
-        ["Live", "History", "Forward", "Params", "Review"]
+        ["Live paper", "History", "Forward", "Params", "Review"]
     )
     with tab_live:
         _live_tab(cfg)

@@ -80,6 +80,16 @@ def _body_range_ok(o: float, h: float, l: float, c: float, side: Side, thr: dict
     return (o - c) >= thr["body"] * rng and (h - c) >= thr["close_loc"] * rng
 
 
+def _bars_contiguous(bars: pd.DataFrame, i: int, j: int | None = None) -> bool:
+    """True if bar j (default i-1) is the immediately previous 5m grid slot before i."""
+    if j is None:
+        j = i - 1
+    if i <= 0 or j < 0 or j >= i:
+        return False
+    expected = pd.Timedelta(minutes=5) * (i - j)
+    return (bars.index[i] - bars.index[j]) == expected
+
+
 def _is_impulse(
     i: int,
     bars: pd.DataFrame,
@@ -93,6 +103,9 @@ def _is_impulse(
     if bars.index[i].time() < time(9, 45):
         return False
     if i == 0:
+        return False
+    # Hole in the index must not promote a non-adjacent print to "previous close".
+    if not _bars_contiguous(bars, i):
         return False
     prev = bars.iloc[i - 1]
     o, h, l, c, v = float(row.open), float(row.high), float(row.low), float(row.close), float(row.volume)
@@ -216,13 +229,27 @@ def _find_setup_after_impulse(
                     Reject(session_date, "signal", "pullback_volume_not_less", {"time": str(bars.index[j])})
                 )
 
-        prev_c = float(bars.iloc[j - 1].close)
-        is_pb_close = (c < prev_c) if side == "long" else (c > prev_c)
-        if is_pb_close:
-            true_pullback_before = True
+        # True pullback compares only contiguous neighbors (same rule as impulse).
+        if _bars_contiguous(bars, j):
+            prev_c = float(bars.iloc[j - 1].close)
+            is_pb_close = (c < prev_c) if side == "long" else (c > prev_c)
+            if is_pb_close:
+                true_pullback_before = True
 
     rejects.append(Reject(session_date, "pullback", "window_expired_no_signal", {}))
     return None, rejects, end - 1
+
+
+def _earliest_index_hole(bars: pd.DataFrame, session_date: date) -> datetime | None:
+    """First missing 5m RTH label implied by the bar index (dropna densify case)."""
+    from orb_pullback.data.session import align_to_grid
+
+    if bars.empty:
+        return None
+    _, missing = align_to_grid(bars, session_date, through=bars.index.max())
+    if not missing:
+        return None
+    return missing[0].to_pydatetime()
 
 
 def prepare_day(bars_5m: pd.DataFrame, ctx: DayContext) -> DaySignalResult:
@@ -234,6 +261,11 @@ def prepare_day(bars_5m: pd.DataFrame, ctx: DayContext) -> DaySignalResult:
     if bars.empty:
         result.rejects.append(Reject(ctx.session_date, "day", "no_bars", {}))
         return result
+
+    # If caller did not pass first_gap_ts, infer holes from the remaining index.
+    hole = _earliest_index_hole(bars, ctx.session_date)
+    if hole is not None and (ctx.first_gap_ts is None or hole < ctx.first_gap_ts):
+        ctx.first_gap_ts = hole
 
     if ctx.first_gap_ts is not None:
         result.rejects.append(

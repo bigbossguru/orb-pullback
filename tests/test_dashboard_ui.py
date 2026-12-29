@@ -215,7 +215,7 @@ def test_chart_payload_uses_dark_pascal_series():
 
 def test_main_opens_live_first_with_dark_css():
     src = inspect.getsource(main)
-    assert '["Live", "History", "Forward", "Params", "Review"]' in src
+    assert '["Live paper", "History", "Forward", "Params", "Review"]' in src
     assert "inject_css()" in src
     assert 'initial_sidebar_state="collapsed"' in src
     live = src.split("with tab_live:", 1)[1]
