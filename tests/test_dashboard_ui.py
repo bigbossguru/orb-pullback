@@ -1,3 +1,4 @@
+from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 
 
@@ -16,3 +17,33 @@ def test_inject_css_contains_bg_and_hides_toolbar_noise():
     css = inject_css()
     assert TOKENS["bg"] in css
     assert "stApp" in css
+
+
+def test_normalize_funnel_stages_from_mnq_shape():
+    raw = {
+        "funnel": {
+            "days": 50,
+            "days_after_filter": 7,
+            "impulses": 2,
+            "signals": 0,
+            "orders": 0,
+            "trades": 0,
+        }
+    }
+    stages = normalize_funnel_stages(raw)
+    assert [s.label for s in stages] == ["Days", "OR pass", "Impulse", "Setup", "Trades"]
+    assert stages[0].count == 50
+    assert stages[0].share_of_base == 1.0
+    assert stages[1].count == 7
+    assert abs(stages[1].share_of_base - 7 / 50) < 1e-9
+    assert stages[1].drop == 43  # 50 - 7
+    assert stages[1].step_pct == 7 / 50
+
+
+def test_funnel_donuts_html_contains_svg_and_width():
+    stages = normalize_funnel_stages({"days": 10, "days_after_filter": 5, "impulses": 2, "signals": 1, "trades": 1})
+    html = funnel_donuts_html(stages, width_px=280)
+    assert "280px" in html
+    assert "<svg" in html
+    assert "OR pass" in html
+    assert "Trades" in html
