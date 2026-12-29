@@ -1,3 +1,4 @@
+from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout
 from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 
@@ -38,6 +39,19 @@ def test_normalize_funnel_stages_from_mnq_shape():
     assert abs(stages[1].share_of_base - 7 / 50) < 1e-9
     assert stages[1].drop == 43  # 50 - 7
     assert stages[1].step_pct == 7 / 50
+
+
+def test_chart_layout_is_dark():
+    layout = chart_layout(480)
+    assert layout["height"] == 480
+    assert layout["layout"]["background"]["color"] == TOKENS["bg"]
+    assert layout["layout"]["textColor"] == TOKENS["muted2"]
+
+
+def test_candlestick_colors_match_tokens():
+    opts = candlestick_series_options()
+    assert opts["upColor"] == TOKENS["up"]
+    assert opts["downColor"] == TOKENS["down"]
 
 
 def test_funnel_donuts_html_contains_svg_and_width():
