@@ -1,4 +1,5 @@
 from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout
+from orb_pullback.dashboard.formatters import review_row, summarize_order, summarize_position
 from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 
@@ -61,3 +62,40 @@ def test_funnel_donuts_html_contains_svg_and_width():
     assert "<svg" in html
     assert "OR pass" in html
     assert "Trades" in html
+
+
+def test_summarize_order_none():
+    assert summarize_order(None) == "none · waiting impulse"
+
+
+def test_summarize_order_with_side():
+    text = summarize_order({"side": "long", "status": "working", "limit": 21450.0})
+    assert "long" in text.lower()
+    assert "working" in text.lower()
+
+
+def test_summarize_position_flat_and_side():
+    assert summarize_position(None) == "FLAT"
+    assert summarize_position({"side": "short"}) == "SHORT"
+
+
+def test_review_row_reject():
+    row = review_row({
+        "kind": "reject",
+        "date": "2026-11-17",
+        "side": "",
+        "detail": "signal:stop_too_wide {}",
+    })
+    assert row["date"] == "2026-11-17"
+    assert row["side_kind"] == "none"
+    assert row["side_label"] == "—"
+    assert "stop_too_wide" in row["note"]
+    assert row["exit_text"] == "reject"
+
+
+def test_review_row_long_r():
+    row = review_row({"date": "2026-11-18", "side": "long", "r_multiple": 1.5, "exit_reason": "target"})
+    assert row["side_kind"] == "long"
+    assert row["side_label"] == "LONG"
+    assert row["r_text"] == "+1.50R"
+    assert row["exit_text"] == "target"
