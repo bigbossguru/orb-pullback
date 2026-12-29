@@ -33,7 +33,7 @@ from orb_pullback.indicators.or_levels import compute_or
 from orb_pullback.indicators.vwap import session_vwap
 from orb_pullback.report.artifacts import load_day_annotation
 from orb_pullback.report.metrics import compute_metrics, verdict
-from orb_pullback.report.verdict import load_trades_csv
+from orb_pullback.report.verdict import load_forward_trades, load_trades_csv
 
 
 def _reports() -> Path:
@@ -171,18 +171,38 @@ def _chart_payload(
 def _stats_block(sample: str, instrument: str) -> None:
     cfg = load_config()
     path = _reports() / f"trades_{instrument}_{sample}.csv"
-    metrics, trades = _metrics_from_csv(path)
     summary = _load_summary(instrument, sample)
     funnel = _load_funnel(instrument, sample)
 
     st.subheader(f"Статистика — {sample}")
     if summary and summary.get("frequency_note"):
         st.caption(summary["frequency_note"])
-    if sample == "forward" and instrument != "MNQ":
+    if summary and summary.get("account_skip_rate") is not None:
+        st.caption(f"Account sim skip rate: {float(summary['account_skip_rate']):.1%}")
+    if summary and summary.get("volume_halt"):
+        st.error("VOLUME HALT — объёмы ненадёжны (§3.1). Эта выборка не для выводов.")
+
+    if sample == "forward" and instrument == "MNQ":
+        trades = load_forward_trades("MNQ")
+        metrics = (
+            compute_metrics(
+                trades,
+                samples=int(cfg["verdict"]["bootstrap_samples"]),
+                seed=int(cfg["verdict"]["bootstrap_seed"]),
+            )
+            if trades
+            else None
+        )
+    elif sample == "forward":
         st.info("Forward-вердикт и официальная выборка — только MNQ (§9).")
+        metrics, trades = None, []
+    else:
+        metrics, trades = _metrics_from_csv(path)
 
     if metrics is None:
         st.info("Нет сделок в этой выборке")
+        if sample == "forward" and instrument == "MNQ":
+            st.warning("Недостаточно данных")
     else:
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("N", metrics.n)
@@ -191,16 +211,28 @@ def _stats_block(sample: str, instrument: str) -> None:
         c4.metric("PF", f"{metrics.profit_factor:.2f}")
         c5.metric("DD (R)", f"{metrics.max_dd_r:.2f}")
         st.caption(f"95% CI E: [{metrics.ci_low:.3f}, {metrics.ci_high:.3f}] · loss streak {metrics.max_loss_streak}")
+        dd_marked = [t for t in trades if "DD_WARN_10R" in (t.marked or "")]
+        if dd_marked:
+            st.warning(f"Просадка 10R от пика отмечена на {len(dd_marked)} сделке(ах) (§6.3)")
         if sample == "forward" and instrument == "MNQ":
             vtext = verdict(metrics, cfg)
-        elif sample == "forward":
-            vtext = None
+            if metrics.n < int(cfg["verdict"]["min_forward_trades_mnq"]):
+                st.warning("Недостаточно данных")
+            for side in ("long", "short"):
+                side_trades = [t for t in trades if t.side == side]
+                if not side_trades:
+                    continue
+                sm = compute_metrics(
+                    side_trades,
+                    samples=int(cfg["verdict"]["bootstrap_samples"]),
+                    seed=int(cfg["verdict"]["bootstrap_seed"]),
+                )
+                st.caption(
+                    f"{side}: n={sm.n} E={sm.expectancy_r:.3f}R PF={sm.profit_factor:.2f} DD={sm.max_dd_r:.2f}R"
+                )
         else:
             vtext = "История — выводы о матожидании запрещены (§9.1)"
-        if metrics.n < cfg["verdict"]["min_forward_trades_mnq"]:
-            st.warning("Недостаточно данных")
-        if vtext:
-            st.write("Вердикт:", vtext)
+        st.write("Вердикт:", vtext)
 
     if trades or funnel:
         left, right = st.columns([3, 1])
@@ -217,6 +249,10 @@ def _stats_block(sample: str, instrument: str) -> None:
         with st.expander("All trades"):
             _df(pd.read_csv(path))
 
+    if summary and summary.get("excluded_days"):
+        with st.expander(f"Исключённые дни ({len(summary['excluded_days'])})"):
+            _df(pd.DataFrame(summary["excluded_days"]))
+
 
 def _day_view(instrument: str, sample: str, d: date) -> None:
     bars = load_session(instrument, "5m", d)
@@ -224,6 +260,9 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
         st.error("Нет данных за день")
         return
     bars = filter_rth(bars, d).dropna(subset=["close"])
+    if bars.empty:
+        st.error("Нет RTH-баров за день")
+        return
     or_levels = compute_or(bars, d)
     vwap = session_vwap(bars, d)
     ann = load_day_annotation(instrument, sample, d) or load_day_annotation(instrument, "history", d) or {}
