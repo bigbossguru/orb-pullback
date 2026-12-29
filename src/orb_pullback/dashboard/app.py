@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 from datetime import date
 from pathlib import Path
@@ -496,6 +497,159 @@ def _live_tab(cfg: dict) -> None:
             st.json({"heartbeat": hb_data, "state": state_data})
 
 
+def _fmt_num(value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        text = f"{value:.4f}".rstrip("0").rstrip(".")
+        return text or "0"
+    if value is None or value == "":
+        return "—"
+    return str(value)
+
+
+def _rules_locked(digest: str) -> bool:
+    lock_p = _state_dir() / "rules_lock.json"
+    if not lock_p.exists():
+        return False
+    lock = json.loads(lock_p.read_text(encoding="utf-8"))
+    return lock.get("config_hash") == digest
+
+
+def _metric_tile(label: str, value: str, *, accent: bool = False) -> str:
+    edge = f"border-left:3px solid {TOKENS['accent']};" if accent else ""
+    return (
+        f'<div class="orb-panel" style="{edge}">'
+        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;text-transform:uppercase;">'
+        f"{html.escape(label)}</div>"
+        f'<div style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;font-size:18px;margin-top:4px;">'
+        f"{html.escape(value)}</div>"
+        f"</div>"
+    )
+
+
+def _tile_grid(tiles: list[str], columns: int) -> str:
+    return (
+        f'<div style="display:grid;grid-template-columns:repeat({columns},minmax(0,1fr));gap:10px;margin:8px 0 14px;">'
+        f"{''.join(tiles)}</div>"
+    )
+
+
+def _session_nodes(session: dict) -> list[tuple[str, str]]:
+    nodes: list[tuple[str, str]] = [("RTH", _fmt_num(session.get("rth_start")))]
+    if session.get("last_impulse_bar_open") not in (None, ""):
+        nodes.append(("Last impulse", str(session["last_impulse_bar_open"])))
+    if session.get("last_signal_bar_open") not in (None, ""):
+        nodes.append(("Last signal", str(session["last_signal_bar_open"])))
+    if session.get("last_entry_bar_open") not in (None, ""):
+        nodes.append(("Last entry", str(session["last_entry_bar_open"])))
+    if session.get("order_cancel_time") not in (None, ""):
+        nodes.append(("Cancel", str(session["order_cancel_time"])))
+    nodes.append(("Flatten", _fmt_num(session.get("flatten_bar_open"))))
+    nodes.append(("Recalc", _fmt_num(session.get("post_session_recalc_after"))))
+    return nodes
+
+
+def _session_timeline(session: dict) -> str:
+    parts: list[str] = []
+    for i, (label, value) in enumerate(_session_nodes(session)):
+        if i:
+            parts.append(
+                f'<div style="flex:1;height:1px;background:{TOKENS["border"]};min-width:12px;margin-bottom:16px;"></div>'
+            )
+        parts.append(
+            "<div>"
+            f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.04em;text-transform:uppercase;">'
+            f"{html.escape(label)}</div>"
+            f'<div style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
+            f"{html.escape(value)}</div>"
+            "</div>"
+        )
+    return (
+        '<div class="orb-panel" style="margin-bottom:14px;">'
+        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;margin-bottom:10px;">SESSION</div>'
+        f'<div style="display:flex;align-items:flex-end;gap:8px;">{"".join(parts)}</div>'
+        "</div>"
+    )
+
+
+def _compact_rows(pairs: list[tuple[str, str]]) -> str:
+    lines = []
+    for label, value in pairs:
+        lines.append(
+            f'<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;'
+            f'border-bottom:1px solid {TOKENS["border"]};">'
+            f'<span style="color:{TOKENS["muted"]};">{html.escape(label)}</span>'
+            f'<span style="color:{TOKENS["text"]};font-family:ui-monospace,Consolas,monospace;">'
+            f"{html.escape(value)}</span>"
+            "</div>"
+        )
+    return (
+        '<div class="orb-panel">'
+        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;margin-bottom:6px;">VERDICT</div>'
+        f"{''.join(lines)}</div>"
+    )
+
+
+def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
+    """Read-only Params markup. Does not interpret or change strategy rules."""
+    costs = cfg.get("costs") or {}
+    or_filter = cfg.get("or_filter") or {}
+    impulse = cfg.get("impulse") or {}
+    pullback = cfg.get("pullback") or {}
+    targets = cfg.get("targets") or {}
+    verdict_cfg = cfg.get("verdict") or {}
+    data = cfg.get("data") or {}
+    primary = str(cfg.get("primary_instrument") or "—")
+    instruments = cfg.get("instruments") or {}
+    point_value = (instruments.get(primary) or {}).get("point_value")
+    badge = (
+        '<span class="orb-up">locked</span>'
+        if locked_ok
+        else '<span class="orb-down">unlocked / mismatch</span>'
+    )
+    w_min = _fmt_num(or_filter.get("w_atr_min"))
+    w_max = _fmt_num(or_filter.get("w_atr_max"))
+    cost_tiles = [
+        _metric_tile("Slippage ticks", _fmt_num(costs.get("slippage_ticks"))),
+        _metric_tile("Commission / side", _fmt_num(costs.get("commission_per_contract_per_side"))),
+        _metric_tile(f"Point value · {primary}", _fmt_num(point_value)),
+    ]
+    filter_tiles = [
+        _metric_tile("OR width / ATR", f"{w_min} – {w_max}", accent=True),
+        _metric_tile("Impulse body", _fmt_num(impulse.get("body_to_range_min")), accent=True),
+        _metric_tile("Touch offset", _fmt_num(pullback.get("touch_offset_w")), accent=True),
+        _metric_tile("Reward / risk", _fmt_num(targets.get("reward_risk")), accent=True),
+    ]
+    rows = [
+        ("Min trades", _fmt_num(verdict_cfg.get("min_forward_trades_mnq"))),
+        ("Min expectancy", _fmt_num(verdict_cfg.get("min_expectancy_r"))),
+        ("Min profit factor", _fmt_num(verdict_cfg.get("min_profit_factor"))),
+        ("Max drawdown", _fmt_num(verdict_cfg.get("max_drawdown_r"))),
+        ("Bootstrap samples", _fmt_num(verdict_cfg.get("bootstrap_samples"))),
+        ("Bootstrap seed", _fmt_num(verdict_cfg.get("bootstrap_seed"))),
+        ("Bootstrap CI", _fmt_num(verdict_cfg.get("bootstrap_ci"))),
+        ("History start", _fmt_num(data.get("history_start"))),
+    ]
+    return (
+        f'<div class="orb-panel" style="margin-bottom:14px;">'
+        f"<strong>config</strong> <code>{html.escape(digest[:8])}</code> {badge}"
+        f"</div>"
+        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;">COSTS</div>'
+        f"{_tile_grid(cost_tiles, 3)}"
+        f'<div style="color:{TOKENS["muted"]};font-size:10px;letter-spacing:0.06em;">FILTERS</div>'
+        f"{_tile_grid(filter_tiles, 4)}"
+        f"{_session_timeline(cfg.get('session') or {})}"
+        f"{_compact_rows(rows)}"
+    )
+
+
+def _params_tab(cfg: dict) -> None:
+    h = config_hash()
+    locked_ok = _rules_locked(h)
+    st.markdown(params_tab_html(cfg, digest=h, locked_ok=locked_ok), unsafe_allow_html=True)
+
+
 def main() -> None:
     st.set_page_config(page_title="ORB-Pullback", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(inject_css(), unsafe_allow_html=True)
@@ -511,17 +665,7 @@ def main() -> None:
         st.caption("Official forward = post-16:20 live recalc (§8.3).")
         _sample_tab("forward", cfg)
     with tab_params:
-        st.json(
-            {
-                "costs": cfg["costs"],
-                "or_filter": cfg["or_filter"],
-                "impulse": cfg["impulse"],
-                "pullback": cfg["pullback"],
-                "verdict": cfg["verdict"],
-                "history_start": cfg["data"]["history_start"],
-                "config_hash": config_hash(),
-            }
-        )
+        _params_tab(cfg)
     with tab_review:
         pack = _reports() / "manual_review_pack.json"
         if pack.exists():

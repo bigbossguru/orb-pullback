@@ -1,9 +1,17 @@
 import inspect
+import json
 from datetime import date, datetime, timezone
 
 import pandas as pd
 
-from orb_pullback.dashboard.app import _atr_filter_text, _chart_payload, main
+from orb_pullback.dashboard.app import (
+    _atr_filter_text,
+    _chart_payload,
+    _params_tab,
+    _rules_locked,
+    main,
+    params_tab_html,
+)
 from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
 from orb_pullback.dashboard.formatters import (
     live_chart_caption,
@@ -184,6 +192,88 @@ def test_atr_filter_text_missing_and_values():
     assert _atr_filter_text({}) == "—"
     assert _atr_filter_text({"atr": 12.5, "day_filter_passed": True}) == "12.50 / pass"
     assert _atr_filter_text({"atr": None, "day_filter_passed": False}) == "— / fail"
+
+
+def _params_cfg() -> dict:
+    return {
+        "primary_instrument": "MNQ",
+        "instruments": {"MNQ": {"point_value": 2.0}, "MES": {"point_value": 5.0}},
+        "costs": {"slippage_ticks": 1, "commission_per_contract_per_side": 1.0},
+        "or_filter": {"w_atr_min": 0.15, "w_atr_max": 0.5},
+        "impulse": {"body_to_range_min": 0.5, "close_location_min": 0.75},
+        "pullback": {"touch_offset_w": 0.25, "window_bars": 6},
+        "targets": {"reward_risk": 2.0},
+        "session": {
+            "rth_start": "09:30",
+            "last_entry_bar_open": "11:25",
+            "order_cancel_time": "11:30",
+            "flatten_bar_open": "15:55",
+            "post_session_recalc_after": "16:20",
+        },
+        "verdict": {
+            "min_forward_trades_mnq": 200,
+            "min_expectancy_r": 0.15,
+            "min_profit_factor": 1.2,
+            "max_drawdown_r": 15.0,
+            "bootstrap_samples": 10000,
+            "bootstrap_seed": 42,
+            "bootstrap_ci": 0.95,
+        },
+        "data": {"history_start": "2024-01-02"},
+    }
+
+
+def test_params_tab_html_tiles_timeline_and_lock_badge():
+    cfg = _params_cfg()
+    locked = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=True)
+    assert "abcdef12" in locked
+    assert 'class="orb-up">locked</span>' in locked
+    assert "unlocked" not in locked
+    assert locked.count('class="orb-panel"') >= 4
+    assert TOKENS["accent"] in locked
+    assert TOKENS["muted"] in locked
+    for label in ("Slippage", "Commission", "Point value", "MNQ", "OR width", "Impulse body", "Touch", "Reward"):
+        assert label in locked
+    assert ">1<" in locked or ">1</" in locked
+    assert "0.15" in locked and "0.5" in locked
+    assert "0.25" in locked
+    for stamp in ("09:30", "11:25", "11:30", "15:55", "16:20"):
+        assert stamp in locked
+    assert locked.find("RTH") < locked.find("Last entry") < locked.find("Flatten") < locked.find("Recalc")
+    assert "Last impulse" not in locked
+    for label in ("Min trades", "Min expectancy", "Min profit factor", "Max drawdown", "History start"):
+        assert label in locked
+    assert "2024-01-02" in locked
+    assert "200" in locked and "1.2" in locked and "0.95" in locked
+    assert '"costs"' not in locked
+
+    open_lock = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=False)
+    assert 'class="orb-down">unlocked / mismatch</span>' in open_lock
+
+    cfg["session"]["last_impulse_bar_open"] = "11:15"
+    cfg["session"]["last_signal_bar_open"] = "11:20"
+    extra = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=True)
+    assert extra.find("RTH") < extra.find("Last impulse") < extra.find("Last signal")
+    assert "11:15" in extra and "11:20" in extra
+
+
+def test_rules_locked_reads_state_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("orb_pullback.dashboard.app._state_dir", lambda: tmp_path)
+    assert _rules_locked("abc") is False
+    (tmp_path / "rules_lock.json").write_text(json.dumps({"config_hash": "abc"}), encoding="utf-8")
+    assert _rules_locked("abc") is True
+    assert _rules_locked("other") is False
+
+
+def test_params_tab_replaces_config_json():
+    params = inspect.getsource(main).split("with tab_params:", 1)[1].split("with tab_review:", 1)[0]
+    assert "_params_tab(cfg)" in params
+    assert "st.json" not in params
+    src = inspect.getsource(_params_tab)
+    assert "config_hash()" in src
+    assert "rules_lock.json" in src or "_rules_locked" in src
+    assert "st.json" not in src
+    assert "params_tab_html" in src
 
 
 def test_review_row_long_r():
