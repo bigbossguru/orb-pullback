@@ -30,6 +30,9 @@ reports/*
 .DS_Store
 Thumbs.db
 
+# Brainstorm companion mockups
+.superpowers/
+
 # Secrets (none expected; keep habit)
 .env
 *.pem
