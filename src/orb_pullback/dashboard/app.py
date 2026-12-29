@@ -6,6 +6,7 @@ import html
 import json
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 import streamlit as st
@@ -66,6 +67,60 @@ def _metrics_from_csv(path: Path):
             seed=int(cfg["verdict"]["bootstrap_seed"]),
         ),
         trades,
+    )
+
+
+class StatsDisplay:
+    """What the stats block may claim. Pure: no files, no Streamlit, no verdict()."""
+
+    __slots__ = (
+        "show_mnq_only_note",
+        "claim_empty_sample",
+        "show_metric_cards",
+        "verdict_action",
+    )
+
+    def __init__(
+        self,
+        *,
+        show_mnq_only_note: bool,
+        claim_empty_sample: bool,
+        show_metric_cards: bool,
+        verdict_action: Literal["call", "history_disclaimer", "suppress"],
+    ) -> None:
+        self.show_mnq_only_note = show_mnq_only_note
+        self.claim_empty_sample = claim_empty_sample
+        self.show_metric_cards = show_metric_cards
+        self.verdict_action = verdict_action
+
+
+def stats_display(
+    sample: str,
+    instrument: str,
+    *,
+    has_metrics: bool,
+    volume_halt: bool,
+) -> StatsDisplay:
+    """Choose stats copy for one sample.
+
+    Non-MNQ forward keeps the §9 MNQ-only note and never claims the sample is
+    empty: a forward CSV may exist and is shown as unofficial metric cards.
+    A volume halt suppresses the official pass/fail verdict.
+    """
+    mnq_forward = sample == "forward" and instrument == "MNQ"
+    other_forward = sample == "forward" and not mnq_forward
+    verdict_action: Literal["call", "history_disclaimer", "suppress"]
+    if mnq_forward and has_metrics and not volume_halt:
+        verdict_action = "call"
+    elif has_metrics and sample != "forward":
+        verdict_action = "history_disclaimer"
+    else:
+        verdict_action = "suppress"
+    return StatsDisplay(
+        show_mnq_only_note=other_forward,
+        claim_empty_sample=(not has_metrics) and not other_forward,
+        show_metric_cards=has_metrics,
+        verdict_action=verdict_action,
     )
 
 
@@ -193,17 +248,25 @@ def _stats_block(sample: str, instrument: str) -> None:
             if trades
             else None
         )
-    elif sample == "forward":
-        st.info("Forward-вердикт и официальная выборка — только MNQ (§9).")
-        metrics, trades = None, []
     else:
+        # History, and non-MNQ forward: CSV cards only. Official verdict stays MNQ.
         metrics, trades = _metrics_from_csv(path)
 
-    if metrics is None:
+    volume_halt = bool(summary and summary.get("volume_halt"))
+    plan = stats_display(
+        sample,
+        instrument,
+        has_metrics=metrics is not None,
+        volume_halt=volume_halt,
+    )
+    if plan.show_mnq_only_note:
+        st.info("Forward-вердикт и официальная выборка — только MNQ (§9).")
+
+    if plan.claim_empty_sample:
         st.info("Нет сделок в этой выборке")
         if sample == "forward" and instrument == "MNQ":
             st.warning("Недостаточно данных")
-    else:
+    elif plan.show_metric_cards:
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("N", metrics.n)
         c2.metric("Win%", f"{metrics.win_rate:.1%}")
@@ -214,7 +277,7 @@ def _stats_block(sample: str, instrument: str) -> None:
         dd_marked = [t for t in trades if "DD_WARN_10R" in (t.marked or "")]
         if dd_marked:
             st.warning(f"Просадка 10R от пика отмечена на {len(dd_marked)} сделке(ах) (§6.3)")
-        if sample == "forward" and instrument == "MNQ":
+        if plan.verdict_action == "call":
             vtext = verdict(metrics, cfg)
             if metrics.n < int(cfg["verdict"]["min_forward_trades_mnq"]):
                 st.warning("Недостаточно данных")
@@ -230,9 +293,9 @@ def _stats_block(sample: str, instrument: str) -> None:
                 st.caption(
                     f"{side}: n={sm.n} E={sm.expectancy_r:.3f}R PF={sm.profit_factor:.2f} DD={sm.max_dd_r:.2f}R"
                 )
-        else:
-            vtext = "История — выводы о матожидании запрещены (§9.1)"
-        st.write("Вердикт:", vtext)
+            st.write("Вердикт:", vtext)
+        elif plan.verdict_action == "history_disclaimer":
+            st.write("Вердикт:", "История — выводы о матожидании запрещены (§9.1)")
 
     if trades or funnel:
         left, right = st.columns([3, 1])

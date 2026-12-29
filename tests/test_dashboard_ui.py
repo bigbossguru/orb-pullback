@@ -10,9 +10,11 @@ from orb_pullback.dashboard.app import (
     _params_tab,
     _review_tab,
     _rules_locked,
+    _stats_block,
     main,
     params_tab_html,
     review_rows_html,
+    stats_display,
 )
 from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
 from orb_pullback.dashboard.formatters import (
@@ -349,6 +351,54 @@ def test_review_rows_html_cards():
     assert "stop_too_wide" in reject
     assert "reject" in reject
     assert review_rows_html([]) == ""
+
+
+def test_non_mnq_forward_does_not_claim_empty_sample():
+    for instrument in ("MES", "MYM"):
+        for has_metrics in (True, False):
+            plan = stats_display("forward", instrument, has_metrics=has_metrics, volume_halt=False)
+            assert plan.show_mnq_only_note is True
+            assert plan.claim_empty_sample is False
+            assert plan.show_metric_cards is has_metrics
+            assert plan.verdict_action == "suppress"
+    mnq_empty = stats_display("forward", "MNQ", has_metrics=False, volume_halt=False)
+    assert mnq_empty.show_mnq_only_note is False
+    assert mnq_empty.claim_empty_sample is True
+    assert mnq_empty.verdict_action == "suppress"
+    history_empty = stats_display("history", "MES", has_metrics=False, volume_halt=False)
+    assert history_empty.claim_empty_sample is True
+    history = stats_display("history", "MES", has_metrics=True, volume_halt=False)
+    assert history.claim_empty_sample is False
+    assert history.show_metric_cards is True
+    assert history.verdict_action == "history_disclaimer"
+    assert history.show_mnq_only_note is False
+
+
+def test_volume_halt_suppresses_pass_verdict():
+    halted = stats_display("forward", "MNQ", has_metrics=True, volume_halt=True)
+    assert halted.verdict_action == "suppress"
+    assert halted.show_metric_cards is True
+    assert halted.claim_empty_sample is False
+    assert halted.show_mnq_only_note is False
+    clear = stats_display("forward", "MNQ", has_metrics=True, volume_halt=False)
+    assert clear.verdict_action == "call"
+    assert stats_display("forward", "MNQ", has_metrics=False, volume_halt=True).verdict_action == "suppress"
+    # History disclaimer is not a pass/fail verdict(); halt does not turn it into one.
+    halted_history = stats_display("history", "MNQ", has_metrics=True, volume_halt=True)
+    assert halted_history.verdict_action == "history_disclaimer"
+
+
+def test_stats_block_gates_empty_sample_and_verdict():
+    src = inspect.getsource(_stats_block)
+    assert "metrics, trades = None, []" not in src
+    assert "stats_display(" in src
+    assert src.index("claim_empty_sample") < src.index("Нет сделок в этой выборке")
+    assert src.index('verdict_action == "call"') < src.index("verdict(metrics, cfg)")
+    assert "VOLUME HALT" in src
+    assert "DD_WARN_10R" in src
+    assert "funnel_donuts_html" in src
+    assert "Forward-вердикт и официальная выборка — только MNQ (§9)." in src
+    assert "_metrics_from_csv(path)" in src
 
 
 def test_review_tab_replaces_dataframe():
