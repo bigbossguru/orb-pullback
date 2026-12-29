@@ -1,19 +1,46 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 
-def summarize_order(order: dict | None) -> str:
+def summarize_order(order: dict | None, *, in_position: bool = False) -> str:
     if not order:
+        if in_position:
+            return "none · in position"
         return "none · waiting impulse"
     side = str(order.get("side") or "").lower() or "?"
     status = str(order.get("status") or order.get("state") or "open")
     bits = [side, status]
+    if order.get("entry_stop") is not None:
+        bits.append(f"E{order['entry_stop']}")
     if order.get("limit") is not None:
         bits.append(f"L{order['limit']}")
     if order.get("stop") is not None:
         bits.append(f"S{order['stop']}")
     return " · ".join(str(b) for b in bits)
+
+
+def pick_live_chart_day(
+    session_day: date | None, saved_dates: list[date]
+) -> tuple[date | None, bool]:
+    """Prefer the heartbeat session when 5m bars exist. Fallback is the latest saved day."""
+    if session_day is not None and session_day in saved_dates:
+        return session_day, False
+    if saved_dates:
+        return saved_dates[-1], True
+    return None, False
+
+
+def live_chart_caption(plotted: date, session_day: date | None, *, fallback: bool) -> str:
+    shown = plotted.isoformat()
+    if not fallback:
+        return f"Chart {shown}"
+    if session_day is None:
+        session_label = "session date missing"
+    else:
+        session_label = session_day.isoformat()
+    return f"Chart {shown} — fallback, not the live session day ({session_label})"
 
 
 def summarize_position(pos: dict | None) -> str:

@@ -1,11 +1,17 @@
 import inspect
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 
 from orb_pullback.dashboard.app import _atr_filter_text, _chart_payload, main
 from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
-from orb_pullback.dashboard.formatters import review_row, summarize_order, summarize_position
+from orb_pullback.dashboard.formatters import (
+    live_chart_caption,
+    pick_live_chart_day,
+    review_row,
+    summarize_order,
+    summarize_position,
+)
 from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 from orb_pullback.indicators.or_levels import OpeningRange
@@ -79,6 +85,41 @@ def test_summarize_order_with_side():
     text = summarize_order({"side": "long", "status": "working", "limit": 21450.0})
     assert "long" in text.lower()
     assert "working" in text.lower()
+    assert "L21450.0" in text
+
+
+def test_summarize_order_entry_stop_and_stop():
+    text = summarize_order({"side": "long", "entry_stop": 21450.25, "stop": 21410.0})
+    assert text == "long · open · E21450.25 · S21410.0"
+
+
+def test_summarize_order_in_position_when_no_order():
+    assert summarize_order(None, in_position=True) == "none · in position"
+    assert summarize_order({}, in_position=True) == "none · in position"
+    text = summarize_order(
+        {"side": "short", "status": "working", "entry_stop": 100.0, "stop": 110.0},
+        in_position=True,
+    )
+    assert text == "short · working · E100.0 · S110.0"
+
+
+def test_pick_live_chart_day_prefers_session_and_labels_fallback():
+    session = date(2026, 12, 29)
+    older = date(2026, 12, 26)
+    plotted, fallback = pick_live_chart_day(session, [older, session])
+    assert (plotted, fallback) == (session, False)
+    assert live_chart_caption(plotted, session, fallback=fallback) == "Chart 2026-12-29"
+
+    plotted, fallback = pick_live_chart_day(session, [older])
+    assert (plotted, fallback) == (older, True)
+    caption = live_chart_caption(plotted, session, fallback=fallback)
+    assert caption == "Chart 2026-12-26 — fallback, not the live session day (2026-12-29)"
+
+    plotted, fallback = pick_live_chart_day(None, [older])
+    assert (plotted, fallback) == (older, True)
+    assert "session date missing" in live_chart_caption(plotted, None, fallback=fallback)
+
+    assert pick_live_chart_day(session, []) == (None, False)
 
 
 def test_summarize_position_flat_and_side():

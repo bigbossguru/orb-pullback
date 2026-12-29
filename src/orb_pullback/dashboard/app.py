@@ -17,7 +17,12 @@ from orb_pullback.dashboard.chart_theme import (
     chart_layout,
     volume_color,
 )
-from orb_pullback.dashboard.formatters import summarize_order, summarize_position
+from orb_pullback.dashboard.formatters import (
+    live_chart_caption,
+    pick_live_chart_day,
+    summarize_order,
+    summarize_position,
+)
 from orb_pullback.dashboard.theme import TOKENS, inject_css
 from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
@@ -215,7 +220,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             {
                 "time": int(pd.Timestamp(imp["time"]).timestamp()),
                 "position": "belowBar",
-                "color": "#9C27B0",
+                "color": TOKENS["vwap"],
                 "shape": "circle",
                 "text": f"IMP {imp['side'][:1].upper()}",
             }
@@ -226,7 +231,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             {
                 "time": int(pd.Timestamp(s["signal_time"]).timestamp()),
                 "position": "aboveBar",
-                "color": "#FF9800",
+                "color": TOKENS["accent"],
                 "shape": "square",
                 "text": "SIG",
             }
@@ -238,7 +243,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             {
                 "time": int(pd.Timestamp(t["entry_time"]).timestamp()),
                 "position": "belowBar",
-                "color": "#4CAF50",
+                "color": TOKENS["up"],
                 "shape": "arrowUp" if t["side"] == "long" else "arrowDown",
                 "text": "IN",
             }
@@ -247,7 +252,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             {
                 "time": int(pd.Timestamp(t["exit_time"]).timestamp()),
                 "position": "aboveBar",
-                "color": "#F44336",
+                "color": TOKENS["down"],
                 "shape": "circle",
                 "text": str(t.get("exit_reason", "OUT"))[:6],
             }
@@ -325,7 +330,12 @@ def _sample_tab(sample: str, cfg: dict) -> None:
 def _live_tab(cfg: dict) -> None:
     instrument = str(cfg["live"]["instrument"])
     short_hash = config_hash()[:8]
-    delay = str(cfg["live"].get("yahoo_delay_note", ""))
+    delay = str(cfg["live"].get("yahoo_delay_note", "")).strip()
+    not_for_trade = "не для ручной/реальной торговли"
+    if delay and not_for_trade not in delay:
+        delay = f"{delay} — {not_for_trade}"
+    elif not delay:
+        delay = not_for_trade
     st.markdown(
         (
             '<div class="orb-panel">'
@@ -385,16 +395,15 @@ def _live_tab(cfg: dict) -> None:
         position = None
     last_bar = hb_data.get("last_bar") or state_data.get("last_closed_5m") or "—"
 
-    chart_day: date | None = None
+    session_day: date | None = None
     sd_raw = hb_data.get("session_date") or state_data.get("session_date")
     if sd_raw:
         try:
-            chart_day = date.fromisoformat(str(sd_raw)[:10])
+            session_day = date.fromisoformat(str(sd_raw)[:10])
         except ValueError:
-            chart_day = None
+            session_day = None
     dates = list_saved_dates(instrument, "5m")
-    if dates and (chart_day is None or chart_day not in dates):
-        chart_day = dates[-1]
+    chart_day, chart_fallback = pick_live_chart_day(session_day, dates)
 
     ann: dict = {}
     if chart_day is not None:
@@ -417,10 +426,13 @@ def _live_tab(cfg: dict) -> None:
     order = raw_order if isinstance(raw_order, dict) else None
     message = hb_data.get("message") or state_data.get("message") or "—"
     col_order, col_msg = st.columns(2)
-    col_order.markdown(f"**Setup / order**\n\n{summarize_order(order)}")
+    col_order.markdown(
+        f"**Setup / order**\n\n{summarize_order(order, in_position=bool(position))}"
+    )
     col_msg.markdown(f"**Message**\n\n{message}")
 
     if chart_day is not None:
+        st.caption(live_chart_caption(chart_day, session_day, fallback=chart_fallback))
         _day_view(instrument, "live", chart_day)
     else:
         st.info("Нет свечей для графика")
