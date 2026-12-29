@@ -12,6 +12,13 @@ from lightweight_charts_v5 import lightweight_charts_v5_component
 
 from orb_pullback import __version__
 from orb_pullback.config import config_hash, load_config
+from orb_pullback.dashboard.chart_theme import (
+    candlestick_series_options,
+    chart_layout,
+    volume_color,
+)
+from orb_pullback.dashboard.formatters import summarize_order, summarize_position
+from orb_pullback.dashboard.theme import TOKENS, inject_css
 from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
 from orb_pullback.indicators.or_levels import compute_or
@@ -79,7 +86,7 @@ def _chart_payload(
         {
             "time": int(ts.timestamp()),
             "value": float(row.volume) if pd.notna(row.volume) else 0.0,
-            "color": "rgba(100,100,100,0.4)",
+            "color": volume_color(),
         }
         for ts, row in bars.iterrows()
         if pd.notna(row.get("close"))
@@ -94,15 +101,15 @@ def _chart_payload(
         t0 = int(bars.index[0].timestamp())
         t1 = int(bars.index[-1].timestamp())
         for price, color, title in [
-            (or_levels.orh, "#2196F3", "ORH"),
-            (or_levels.orl, "#2196F3", "ORL"),
-            (or_levels.mid, "#9E9E9E", "Mid"),
-            (or_levels.orh + 0.25 * or_levels.width, "#FF9800", "Touch+"),
-            (or_levels.orl - 0.25 * or_levels.width, "#FF9800", "Touch-"),
+            (or_levels.orh, TOKENS["blue"], "ORH"),
+            (or_levels.orl, TOKENS["blue"], "ORL"),
+            (or_levels.mid, TOKENS["muted"], "Mid"),
+            (or_levels.orh + 0.25 * or_levels.width, TOKENS["accent"], "Touch+"),
+            (or_levels.orl - 0.25 * or_levels.width, TOKENS["accent"], "Touch-"),
         ]:
             lines.append(
                 {
-                    "type": "line",
+                    "type": "Line",
                     "data": [{"time": t0, "value": price}, {"time": t1, "value": price}],
                     "options": {"color": color, "lineWidth": 1, "title": title},
                 }
@@ -110,34 +117,45 @@ def _chart_payload(
         if stop is not None:
             lines.append(
                 {
-                    "type": "line",
+                    "type": "Line",
                     "data": [{"time": t0, "value": stop}, {"time": t1, "value": stop}],
-                    "options": {"color": "#F44336", "lineWidth": 2, "title": "Stop"},
+                    "options": {"color": TOKENS["down"], "lineWidth": 2, "title": "Stop"},
                 }
             )
         if take is not None:
             lines.append(
                 {
-                    "type": "line",
+                    "type": "Line",
                     "data": [{"time": t0, "value": take}, {"time": t1, "value": take}],
-                    "options": {"color": "#4CAF50", "lineWidth": 2, "title": "Take"},
+                    "options": {"color": TOKENS["up"], "lineWidth": 2, "title": "Take"},
                 }
             )
     if vwap_line:
         lines.append(
             {
-                "type": "line",
+                "type": "Line",
                 "data": vwap_line,
-                "options": {"color": "#E91E63", "lineWidth": 2, "title": "VWAP"},
+                "options": {"color": TOKENS["vwap"], "lineWidth": 2, "title": "VWAP"},
             }
         )
     return {
         "charts": [
             {
-                "chart": {"height": 480, "layout": {"background": {"color": "#FFFFFF"}}},
-                "series": [{"type": "candlestick", "data": candles, "markers": markers}, *lines],
+                "chart": chart_layout(480),
+                "series": [
+                    {
+                        "type": "Candlestick",
+                        "data": candles,
+                        "markers": markers,
+                        "options": candlestick_series_options(),
+                    },
+                    *lines,
+                ],
             },
-            {"chart": {"height": 120}, "series": [{"type": "histogram", "data": volumes}]},
+            {
+                "chart": chart_layout(120),
+                "series": [{"type": "Histogram", "data": volumes}],
+            },
         ]
     }
 
@@ -248,19 +266,191 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
     lightweight_charts_v5_component(name=f"{instrument}-{sample}-{d}", charts=payload["charts"], height=620)
 
 
+def _state_dir() -> Path:
+    return Path(load_config()["paths"]["state_dir"])
+
+
+def _df(data: pd.DataFrame) -> None:
+    st.dataframe(data, use_container_width=True)
+
+
+def _atr_filter_text(ann: dict | None) -> str:
+    if not ann:
+        return "—"
+    atr = ann.get("atr")
+    passed = ann.get("day_filter_passed")
+    if atr is None and passed is None:
+        return "—"
+    if isinstance(atr, bool) or atr is None:
+        atr_s = "—"
+    elif isinstance(atr, (int, float)):
+        atr_s = f"{float(atr):.2f}"
+    else:
+        atr_s = str(atr)
+    if passed is True:
+        filt_s = "pass"
+    elif passed is False:
+        filt_s = "fail"
+    else:
+        filt_s = "—"
+    return f"{atr_s} / {filt_s}"
+
+
+def _sample_tab(sample: str, cfg: dict) -> None:
+    instruments = list(cfg["instruments"])
+    instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
+    _stats_block(sample, instrument)
+    dates = list_saved_dates(instrument, "5m")
+    if not dates:
+        st.warning("Нет локальных свечей")
+        return
+    trades_path = _reports() / f"trades_{instrument}_{sample}.csv"
+    default_i = len(dates) - 1
+    if trades_path.exists():
+        df = pd.read_csv(trades_path)
+        if not df.empty:
+            last = date.fromisoformat(str(df.iloc[-1]["date"]))
+            if last in dates:
+                default_i = dates.index(last)
+    d = st.selectbox("Дата", dates, index=default_i, key=f"date_{sample}")
+    if trades_path.exists():
+        df = pd.read_csv(trades_path)
+        day_rows = df[df["date"] == d.isoformat()]
+        if not day_rows.empty:
+            st.write("Сделки дня:")
+            _df(day_rows)
+    _day_view(instrument, sample if sample == "forward" else "history", d)
+
+
+def _live_tab(cfg: dict) -> None:
+    instrument = str(cfg["live"]["instrument"])
+    short_hash = config_hash()[:8]
+    delay = str(cfg["live"].get("yahoo_delay_note", ""))
+    st.markdown(
+        (
+            '<div class="orb-panel">'
+            "<strong>ORB-PULLBACK</strong> "
+            f'<span class="orb-muted">v{__version__}</span> '
+            '<span class="orb-up">LIVE</span> '
+            f'<span class="orb-muted">{instrument} paper</span> '
+            f"<code>{short_hash}</code> "
+            f'<span class="orb-muted">{delay}</span>'
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
+
+    try:
+        from streamlit_autorefresh import st_autorefresh as _ar  # type: ignore
+
+        _ar(interval=60_000, key="live_refresh")
+    except Exception:
+        st.caption("Автообновление: перезагрузите вкладку или поставьте streamlit-autorefresh")
+
+    lock_p = _state_dir() / "rules_lock.json"
+    if lock_p.exists():
+        lock = json.loads(lock_p.read_text(encoding="utf-8"))
+        if lock.get("config_hash") != config_hash():
+            st.error("config hash ≠ rules lock — forward append заблокирован. Запустите lock_rules.py")
+    else:
+        st.warning("Нет rules_lock.json — официальный forward не пишется")
+
+    hb_path = _state_dir() / "live_heartbeat.json"
+    state_p = _state_dir() / "live_state.json"
+    hb_data: dict = {}
+    state_data: dict = {}
+    hb_exists = hb_path.exists()
+    state_exists = state_p.exists()
+    if hb_exists:
+        hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
+    else:
+        st.info("Нет heartbeat — `docker compose up -d live`")
+    if state_exists:
+        state_data = json.loads(state_p.read_text(encoding="utf-8"))
+
+    status = hb_data.get("status") or state_data.get("data_status") or "—"
+    phase = hb_data.get("phase") or state_data.get("phase") or "—"
+    if "day_pnl_r" in hb_data:
+        day_r = hb_data.get("day_pnl_r")
+    elif "day_pnl_r" in state_data:
+        day_r = state_data.get("day_pnl_r")
+    else:
+        day_r = "—"
+    if state_exists:
+        raw_pos = state_data.get("position")
+        position = raw_pos if isinstance(raw_pos, dict) else None
+    elif isinstance(hb_data.get("position"), dict):
+        position = hb_data["position"]
+    else:
+        position = None
+    last_bar = hb_data.get("last_bar") or state_data.get("last_closed_5m") or "—"
+
+    chart_day: date | None = None
+    sd_raw = hb_data.get("session_date") or state_data.get("session_date")
+    if sd_raw:
+        try:
+            chart_day = date.fromisoformat(str(sd_raw)[:10])
+        except ValueError:
+            chart_day = None
+    dates = list_saved_dates(instrument, "5m")
+    if dates and (chart_day is None or chart_day not in dates):
+        chart_day = dates[-1]
+
+    ann: dict = {}
+    if chart_day is not None:
+        ann = (
+            load_day_annotation(instrument, "live", chart_day)
+            or load_day_annotation(instrument, "forward", chart_day)
+            or load_day_annotation(instrument, "history", chart_day)
+            or {}
+        )
+
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
+    k1.metric("Status", status)
+    k2.metric("Phase", phase)
+    k3.metric("Day R", day_r)
+    k4.metric("Position", summarize_position(position))
+    k5.metric("ATR / filter", _atr_filter_text(ann))
+    k6.metric("Last bar", str(last_bar)[-19:])
+
+    raw_order = state_data.get("order") or state_data.get("setup") or hb_data.get("order") or hb_data.get("setup")
+    order = raw_order if isinstance(raw_order, dict) else None
+    message = hb_data.get("message") or state_data.get("message") or "—"
+    col_order, col_msg = st.columns(2)
+    col_order.markdown(f"**Setup / order**\n\n{summarize_order(order)}")
+    col_msg.markdown(f"**Message**\n\n{message}")
+
+    if chart_day is not None:
+        _day_view(instrument, "live", chart_day)
+    else:
+        st.info("Нет свечей для графика")
+
+    trades_today = state_data.get("trades_today") or hb_data.get("trades_today") or []
+    st.markdown("**Trades today**")
+    if trades_today:
+        _df(pd.DataFrame(trades_today))
+    else:
+        st.caption("—")
+
+    if hb_exists or state_exists:
+        with st.expander("Heartbeat / raw state"):
+            st.json({"heartbeat": hb_data, "state": state_data})
+
+
 def main() -> None:
-    st.set_page_config(page_title="ORB-Pullback", layout="wide")
+    st.set_page_config(page_title="ORB-Pullback", layout="wide", initial_sidebar_state="collapsed")
+    st.markdown(inject_css(), unsafe_allow_html=True)
     cfg = load_config()
-    st.title("ORB-Pullback")
-    st.caption(
-        f"v{__version__} · config `{config_hash()}` · "
-        "Реальных ордеров нет. Live: задержка Yahoo ~10 минут."
+    tab_live, tab_hist, tab_fwd, tab_params, tab_review = st.tabs(
+        ["Live", "History", "Forward", "Params", "Review"]
     )
-
-    tab_hist, tab_fwd, tab_live, tab_params, tab_review = st.tabs(
-        ["История", "Forward", "Live paper", "Параметры", "Ручная проверка"]
-    )
-
+    with tab_live:
+        _live_tab(cfg)
+    with tab_hist:
+        _sample_tab("history", cfg)
+    with tab_fwd:
+        st.caption("Official forward = post-16:20 live recalc (§8.3).")
+        _sample_tab("forward", cfg)
     with tab_params:
         st.json(
             {
@@ -273,79 +463,14 @@ def main() -> None:
                 "config_hash": config_hash(),
             }
         )
-
     with tab_review:
         pack = _reports() / "manual_review_pack.json"
         if pack.exists():
             data = json.loads(pack.read_text(encoding="utf-8"))
             st.write(data.get("note"))
-            st.dataframe(pd.DataFrame(data.get("items", [])), use_container_width=True)
+            _df(pd.DataFrame(data.get("items", [])))
         else:
             st.info("Пакет появится после `python -m orb_pullback.backtest`")
-
-    def _sample_tab(sample: str) -> None:
-        instruments = list(cfg["instruments"])
-        instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
-        _stats_block(sample, instrument)
-        dates = list_saved_dates(instrument, "5m")
-        if not dates:
-            st.warning("Нет локальных свечей")
-            return
-        # jump to trade day if clicked via select
-        trades_path = _reports() / f"trades_{instrument}_{sample}.csv"
-        default_i = len(dates) - 1
-        if trades_path.exists():
-            df = pd.read_csv(trades_path)
-            if not df.empty:
-                last = date.fromisoformat(str(df.iloc[-1]["date"]))
-                if last in dates:
-                    default_i = dates.index(last)
-        d = st.selectbox("Дата", dates, index=default_i, key=f"date_{sample}")
-        if trades_path.exists():
-            df = pd.read_csv(trades_path)
-            day_rows = df[df["date"] == d.isoformat()]
-            if not day_rows.empty:
-                st.write("Сделки дня:")
-                st.dataframe(day_rows, use_container_width=True)
-        _day_view(instrument, sample if sample == "forward" else "history", d)
-
-    with tab_hist:
-        _sample_tab("history")
-
-    with tab_fwd:
-        st.info("Официальная forward-выборка = post-16:20 пересчёт live (§8.3).")
-        _sample_tab("forward")
-
-    with tab_live:
-        st.warning(cfg["live"]["yahoo_delay_note"] + " — не для ручной/реальной торговли.")
-        st_autorefresh = getattr(st, "fragment", None)
-        try:
-            from streamlit_autorefresh import st_autorefresh as _ar  # type: ignore
-
-            _ar(interval=60_000, key="live_refresh")
-        except Exception:
-            st.caption("Автообновление: перезагрузите вкладку или поставьте streamlit-autorefresh")
-
-        hb = Path(cfg["paths"]["state_dir"]) / "live_heartbeat.json"
-        state_p = Path(cfg["paths"]["state_dir"]) / "live_state.json"
-        if hb.exists():
-            hb_data = json.loads(hb.read_text(encoding="utf-8"))
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Статус", hb_data.get("status", "?"))
-            c2.metric("Фаза", hb_data.get("phase", "?"))
-            c3.metric("R дня", hb_data.get("day_pnl_r", 0))
-            c4.metric("Последняя свеча", str(hb_data.get("last_bar", "—"))[-14:])
-            st.json(hb_data)
-        else:
-            st.info("Нет heartbeat — `docker compose up -d live`")
-        if state_p.exists():
-            st.subheader("Состояние")
-            st.json(json.loads(state_p.read_text(encoding="utf-8")))
-        # live chart for today if bars exist
-        instrument = cfg["live"]["instrument"]
-        dates = list_saved_dates(instrument, "5m")
-        if dates:
-            _day_view(instrument, "live", dates[-1])
 
 
 if __name__ == "__main__":

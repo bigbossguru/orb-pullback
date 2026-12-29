@@ -1,7 +1,14 @@
-from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout
+import inspect
+from datetime import datetime, timezone
+
+import pandas as pd
+
+from orb_pullback.dashboard.app import _atr_filter_text, _chart_payload, main
+from orb_pullback.dashboard.chart_theme import candlestick_series_options, chart_layout, volume_color
 from orb_pullback.dashboard.formatters import review_row, summarize_order, summarize_position
 from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
+from orb_pullback.indicators.or_levels import OpeningRange
 
 
 def test_tokens_match_spec():
@@ -91,6 +98,51 @@ def test_review_row_reject():
     assert row["side_label"] == "—"
     assert "stop_too_wide" in row["note"]
     assert row["exit_text"] == "reject"
+
+
+def test_chart_payload_uses_dark_pascal_series():
+    idx = pd.DatetimeIndex([datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)])
+    bars = pd.DataFrame(
+        {"open": [1.0], "high": [2.0], "low": [0.5], "close": [1.5], "volume": [10.0]},
+        index=idx,
+    )
+    vwap = pd.Series([1.2], index=idx)
+    levels = OpeningRange(orh=4.0, orl=1.0, width=3.0, mid=2.5, volume=30.0)
+    payload = _chart_payload(bars, vwap, levels, markers=[], stop=0.8, take=3.0)
+    charts = payload["charts"]
+    assert charts[0]["chart"]["layout"]["background"]["color"] == TOKENS["bg"]
+    assert charts[1]["chart"]["height"] == 120
+    candle = charts[0]["series"][0]
+    assert candle["type"] == "Candlestick"
+    assert candle["options"] == candlestick_series_options()
+    line_types = {s["type"] for s in charts[0]["series"][1:]}
+    assert line_types == {"Line"}
+    colors = {s["options"]["color"] for s in charts[0]["series"][1:]}
+    assert TOKENS["blue"] in colors
+    assert TOKENS["muted"] in colors
+    assert TOKENS["accent"] in colors
+    assert TOKENS["down"] in colors
+    assert TOKENS["up"] in colors
+    assert TOKENS["vwap"] in colors
+    hist = charts[1]["series"][0]
+    assert hist["type"] == "Histogram"
+    assert hist["data"][0]["color"] == volume_color()
+
+
+def test_main_opens_live_first_with_dark_css():
+    src = inspect.getsource(main)
+    assert '["Live", "History", "Forward", "Params", "Review"]' in src
+    assert "inject_css()" in src
+    assert 'initial_sidebar_state="collapsed"' in src
+    live = src.split("with tab_live:", 1)[1]
+    assert live.index("_live_tab") < live.index("with tab_hist:")
+
+
+def test_atr_filter_text_missing_and_values():
+    assert _atr_filter_text(None) == "—"
+    assert _atr_filter_text({}) == "—"
+    assert _atr_filter_text({"atr": 12.5, "day_filter_passed": True}) == "12.50 / pass"
+    assert _atr_filter_text({"atr": None, "day_filter_passed": False}) == "— / fail"
 
 
 def test_review_row_long_r():
