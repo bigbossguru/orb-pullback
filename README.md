@@ -46,7 +46,7 @@ docker compose run --rm dashboard python -m orb_pullback.backtest
 
 ## Фиксация правил (§9.2)
 
-После приёмки прототипа:
+После приёмки прототипа (одноразово):
 
 ```bash
 docker compose run --rm dashboard python scripts/lock_rules.py
@@ -75,3 +75,20 @@ docker compose run --rm dashboard python -m orb_pullback.report.verdict
 ## Конфигурация
 
 Все параметры: `config/config.yaml`. Календарь: `config/calendar_events.csv`.
+
+После изменения конфига или календаря пересобери lock и перезапусти стек:
+
+```bash
+# lock + tag + restart (config bind-mounted)
+./scripts/apply_config.sh
+
+# то же + commit + push + тесты
+./scripts/apply_config.sh --commit --push --test
+
+# полная пересборка образов
+./scripts/apply_config.sh --rebuild
+```
+
+Флаги: `--commit`, `--push`, `--test`, `--rebuild`, `--help`.
+
+Смена hash обнуляет forward-выборку (§9.2). Digests на вкладке Params должны совпасть с `state/rules_lock.json`.
