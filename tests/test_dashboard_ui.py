@@ -55,11 +55,13 @@ def test_inject_css_contains_bg_and_hides_toolbar_noise():
     assert "#MainMenu" in css
     assert "stHeader" in css
     assert "height: 0" in css
-    assert "ui-monospace" in css
+    assert "IBM Plex Sans" in css
     assert "orb-kpi-grid" in css
     assert "stVerticalBlock" in css
     assert "tab-highlight" in css
     assert "orb-review-note" in css
+    assert "orb-section-title" in css
+    assert "orb-tip" in css
 
 
 def test_normalize_funnel_stages_from_mnq_shape():
@@ -239,11 +241,13 @@ def test_chart_payload_uses_dark_pascal_series():
 
 def test_main_opens_live_first_with_dark_css():
     src = inspect.getsource(main)
-    assert '["Live paper", "History", "Forward", "Params", "Review"]' in src
+    assert '["Live", "Backtest", "Params"]' in src
+    assert "History" not in src.split("st.tabs", 1)[1].split(")", 1)[0]
     assert "inject_css()" in src
     assert 'initial_sidebar_state="collapsed"' in src
     live = src.split("with tab_live:", 1)[1]
-    assert live.index("_live_tab") < live.index("with tab_hist:")
+    assert live.index("_live_tab") < live.index("with tab_backtest:")
+    assert "_backtest_tab" in live
 
 
 def test_atr_filter_text_missing_and_values():
@@ -350,7 +354,7 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert "orb-section-label" in locked
     assert "orb-tile-grid" in locked
     assert "orb-mono" in locked
-    assert "FILTERS" in locked
+    assert "Фильтры" in locked
     for label in (
         "Slippage",
         "Commission",
@@ -368,7 +372,7 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert ">1<" in locked or ">1</" in locked
     assert "0.15" in locked and "0.5" in locked
     assert "0.25" in locked
-    timeline = locked.split("SESSION", 1)[1].split("VERDICT", 1)[0]
+    timeline = locked.split("Сессия", 1)[1].split("Вердикт", 1)[0]
     for stamp in ("09:30", "11:15", "11:20", "15:55", "16:20"):
         assert stamp in timeline
     assert "11:25" not in timeline
@@ -391,7 +395,7 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     cfg["session"].pop("last_impulse_bar_open")
     cfg["session"]["last_signal_bar_open"] = ""
     missing = params_tab_html(cfg, digest="abcdef1234567890", locked_ok=True)
-    missing_timeline = missing.split("SESSION", 1)[1].split("VERDICT", 1)[0]
+    missing_timeline = missing.split("Сессия", 1)[1].split("Вердикт", 1)[0]
     missing_pos = [missing_timeline.find(label) for label in order]
     assert missing_pos == sorted(missing_pos)
     assert all(pos >= 0 for pos in missing_pos)
@@ -420,7 +424,7 @@ def test_rules_locked_reads_state_file(tmp_path, monkeypatch):
 
 
 def test_params_tab_replaces_config_json():
-    params = inspect.getsource(main).split("with tab_params:", 1)[1].split("with tab_review:", 1)[0]
+    params = inspect.getsource(main).split("with tab_params:", 1)[1]
     assert "_params_tab(cfg)" in params
     assert "st.json" not in params
     src = inspect.getsource(_params_tab)
@@ -544,24 +548,25 @@ def test_stats_block_gates_empty_sample_and_verdict():
     assert "metrics, trades = None, []" not in src
     assert "stats_display(" in src
     assert src.index("claim_empty_sample") < src.index("Нет сделок в этой выборке")
-    assert src.index('verdict_action == "call"') < src.index("verdict(metrics, cfg)")
     assert "VOLUME HALT" in src
     assert "DD_WARN_10R" in src
     assert "funnel_donuts_html" in src
-    assert "Forward-вердикт и официальная выборка — только MNQ (§9)." in src
+    assert "Официальный вердикт — только MNQ (§9)." in src
     assert "_metrics_from_csv(path)" in src
+    assert "Выборка" in src
+    assert 'verdict_action == "call"' in src
+    assert "verdict(metrics, cfg)" in src
+    assert "Кривая R и воронка" in src
 
 
-def test_review_tab_replaces_dataframe():
-    review = inspect.getsource(main).split("with tab_review:", 1)[1]
-    assert "_review_tab()" in review
-    assert "_df" not in review
-    assert "DataFrame" not in review
-    assert "st.info" not in review
-    src = inspect.getsource(_review_tab)
-    assert "manual_review_pack.json" in src
-    assert "st.caption" in src
-    assert "python -m orb_pullback.backtest" in src
-    assert "review_rows_html" in src
-    assert "st.dataframe" not in src
-    assert "st.info" not in src
+def test_review_lives_under_backtest_expander():
+    from orb_pullback.dashboard.app import _backtest_tab
+
+    src = inspect.getsource(_backtest_tab)
+    assert "Ручная проверка" in src
+    assert "_review_tab()" in src
+    assert "st.radio" in src
+    assert "Forward" in src
+    main_src = inspect.getsource(main)
+    assert "tab_review" not in main_src
+    assert "_backtest_tab" in main_src

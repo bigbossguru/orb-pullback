@@ -7,7 +7,6 @@ data/cache
 data/candles
 state
 reports
-docs
 orb_pullback_agent_prompt.md
 *.md
 !README.md

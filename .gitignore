@@ -24,17 +24,19 @@ reports/*
 !reports/manual_review_pack.json
 !reports/manual_review_pack.md
 
+# Git Bash / MSYS path-conversion junk (./data:/app/data → data;C)
+*;C/
+
 # IDE / OS
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 
-# Brainstorm companion mockups
+# Agent / local tooling
 .superpowers/
+.worktrees/
 
 # Secrets (none expected; keep habit)
 .env
 *.pem
-
-.worktrees/

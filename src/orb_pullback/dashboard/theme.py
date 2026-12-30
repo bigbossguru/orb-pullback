@@ -1,10 +1,11 @@
-"""Dark terminal tokens and Streamlit CSS for the dashboard."""
+"""Trading-desk tokens and Streamlit CSS for the dashboard."""
 
 from __future__ import annotations
 
 TOKENS: dict[str, str] = {
     "bg": "#0b0d10",
     "panel": "#0e1116",
+    "panel2": "#12151c",
     "border": "#1e242c",
     "text": "#e6edf3",
     "muted": "#6e7681",
@@ -12,21 +13,22 @@ TOKENS: dict[str, str] = {
     "up": "#3dd68c",
     "down": "#f85149",
     "accent": "#f0b429",
-    "blue": "#3d8bfd",
+    "blue": "#5b9fd4",
     "vwap": "#E91E63",
 }
 
-# Single stack everywhere (overrides Streamlit "Source Code Pro" from config.toml).
-_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"
+_FONT_UI = '"IBM Plex Sans", "Segoe UI", "Helvetica Neue", sans-serif'
+_FONT_MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 
 def inject_css() -> str:
     t = TOKENS
-    f = _FONT
+    ui = _FONT_UI
+    mono = _FONT_MONO
     return f"""
 <style>
-  /* Never use `.stApp *` — it overrides Material Icons and shows
-     raw ligature names like keyboard_arrow_right in expanders. */
+  @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+
   .stApp,
   .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4,
   [data-testid="stMarkdownContainer"],
@@ -39,23 +41,25 @@ def inject_css() -> str:
   [data-baseweb="input"],
   [data-testid="stSelectbox"],
   [data-testid="stAlert"],
-  code, pre, .stCodeBlock,
-  .orb-panel, .orb-kpi, .orb-topbar, .orb-mono, .orb-kpi-label, .orb-kpi-value,
-  .orb-section-label, .orb-tile-value, .orb-review-note, .orb-review-card {{
-    font-family: {f} !important;
+  .orb-panel, .orb-kpi, .orb-topbar, .orb-kpi-label, .orb-kpi-value,
+  .orb-section, .orb-section-title, .orb-section-hint, .orb-tile-value,
+  .orb-review-note, .orb-review-card, .orb-tip {{
+    font-family: {ui} !important;
   }}
-  /* Keep icon font intact */
+  code, pre, .stCodeBlock, .orb-mono, .orb-kpi-value, .orb-hash {{
+    font-family: {mono} !important;
+  }}
   .material-icons, [data-testid="stIconMaterial"],
   [data-testid="stExpanderToggleIcon"],
   span[class*="material"] {{
     font-family: "Material Symbols Rounded", "Material Icons", sans-serif !important;
   }}
+
   .stApp {{
     background: {t["bg"]} !important;
     color: {t["text"]} !important;
   }}
 
-  /* Empty Streamlit chrome overlays the tab navbar — collapse it. */
   [data-testid="stHeader"],
   header[data-testid="stHeader"] {{
     height: 0 !important;
@@ -78,20 +82,18 @@ def inject_css() -> str:
   .block-container,
   [data-testid="stMainBlockContainer"],
   [data-testid="stAppViewBlockContainer"] {{
-    padding-top: 0.4rem !important;
-    padding-bottom: 1rem !important;
-    padding-left: 1.1rem !important;
-    padding-right: 1.1rem !important;
-    max-width: 1400px;
+    padding-top: 0.75rem !important;
+    padding-bottom: 2rem !important;
+    padding-left: 1.5rem !important;
+    padding-right: 1.5rem !important;
+    max-width: 1360px;
   }}
   [data-testid="stVerticalBlock"] {{
-    gap: 0.35rem !important;
+    gap: 0.65rem !important;
   }}
   [data-testid="stMarkdownContainer"],
   [data-testid="stCaptionContainer"] {{
     margin: 0 !important;
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
   }}
   .stElementContainer {{
     margin-bottom: 0 !important;
@@ -100,155 +102,161 @@ def inject_css() -> str:
   h1, h2, h3, h4, p, label, .stMarkdown, .stCaption, .stText {{
     color: {t["text"]} !important;
   }}
-  h1 {{ font-size: 1.25rem !important; margin: 0.15rem 0 !important; }}
-  h2 {{ font-size: 1.1rem !important; margin: 0.15rem 0 !important; }}
+  h1 {{ font-size: 1.35rem !important; font-weight: 600 !important; margin: 0.2rem 0 !important; }}
+  h2 {{ font-size: 1.15rem !important; font-weight: 600 !important; margin: 0.2rem 0 !important; }}
   h3 {{
-    font-size: 0.95rem !important;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    margin: 0.2rem 0 0.1rem !important;
-    font-weight: 650 !important;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+    margin: 0.35rem 0 0.2rem !important;
   }}
   .stCaption, [data-testid="stCaptionContainer"] {{
-    color: {t["muted2"]} !important;
-    font-size: 12px !important;
-    line-height: 1.35 !important;
+    color: {t["muted"]} !important;
+    font-size: 0.82rem !important;
+    line-height: 1.45 !important;
   }}
 
-  /* Tabs = sticky top navbar strip */
-  [data-testid="stTabs"] {{
-    background: transparent;
-    border: none;
-    padding: 0;
-  }}
+  /* Tabs */
   [data-testid="stTabs"] [data-baseweb="tab-list"] {{
     position: sticky;
     top: 0;
     z-index: 100;
-    gap: 0 !important;
-    background: {t["panel"]} !important;
+    gap: 0.25rem !important;
+    background: {t["panel2"]} !important;
     border: 1px solid {t["border"]};
-    border-radius: 4px;
-    padding: 0 4px;
-    margin-bottom: 0.45rem;
+    border-radius: 8px;
+    padding: 4px;
+    margin-bottom: 0.85rem;
   }}
-  /* Kill BaseWeb full-width orange bar under all tabs */
   [data-testid="stTabs"] [data-baseweb="tab-border"],
   [data-testid="stTabs"] [data-baseweb="tab-highlight"] {{
     display: none !important;
   }}
   [data-testid="stTabs"] button {{
-    color: {t["muted2"]} !important;
-    font-size: 12px !important;
-    font-weight: 650 !important;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    color: {t["muted"]} !important;
+    font-size: 0.9rem !important;
+    font-weight: 500 !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
     background: transparent !important;
-    padding: 10px 16px !important;
-    border-radius: 0 !important;
-    border-bottom: 2px solid transparent !important;
+    padding: 10px 18px !important;
+    border-radius: 6px !important;
+    border-bottom: none !important;
   }}
   [data-testid="stTabs"] button:hover {{
     color: {t["text"]} !important;
+    background: {t["panel"]} !important;
   }}
   [data-testid="stTabs"] button[aria-selected="true"] {{
-    color: {t["accent"]} !important;
-    border-bottom: 2px solid {t["accent"]} !important;
+    color: {t["bg"]} !important;
+    background: {t["accent"]} !important;
   }}
 
   [data-testid="stMetric"] {{
     background: {t["panel"]};
     border: 1px solid {t["border"]};
-    border-radius: 4px;
-    padding: 8px 10px;
+    border-radius: 8px;
+    padding: 10px 12px;
   }}
   [data-testid="stMetricLabel"] {{
     color: {t["muted"]} !important;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    font-size: 0.65rem !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+    font-size: 0.78rem !important;
+    font-weight: 500 !important;
   }}
   [data-testid="stMetricValue"] {{
     color: {t["text"]} !important;
-    font-size: 1.05rem !important;
-  }}
-  [data-testid="stMetricDelta"] {{
-    color: {t["muted2"]} !important;
+    font-family: {mono} !important;
+    font-size: 1.15rem !important;
   }}
 
   [data-testid="stSelectbox"] label,
-  [data-testid="stTextInput"] label {{
+  [data-testid="stTextInput"] label,
+  [data-testid="stNumberInput"] label,
+  [data-testid="stCheckbox"] label {{
     color: {t["muted"]} !important;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    font-size: 0.65rem !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+    font-size: 0.82rem !important;
+    font-weight: 500 !important;
   }}
   [data-baseweb="select"] > div,
   [data-baseweb="input"] {{
     background-color: {t["panel"]} !important;
     border-color: {t["border"]} !important;
     color: {t["text"]} !important;
-    min-height: 38px !important;
-  }}
-  [data-baseweb="popover"] {{
-    background-color: {t["panel"]} !important;
+    min-height: 40px !important;
+    border-radius: 8px !important;
   }}
 
   [data-testid="stDataFrame"],
   [data-testid="stTable"] {{
     border: 1px solid {t["border"]};
-    border-radius: 4px;
+    border-radius: 8px;
     overflow: hidden;
   }}
-  [data-testid="stDataFrame"] * {{
-    color: {t["text"]} !important;
-  }}
-
   [data-testid="stAlert"] {{
-    border-radius: 4px;
+    border-radius: 8px;
     border: 1px solid {t["border"]};
-    padding-top: 0.55rem !important;
-    padding-bottom: 0.55rem !important;
+    padding-top: 0.65rem !important;
+    padding-bottom: 0.65rem !important;
   }}
-
   [data-testid="stExpander"] {{
     background: {t["panel"]};
     border: 1px solid {t["border"]};
-    border-radius: 4px;
+    border-radius: 8px;
   }}
-  .stCodeBlock, pre, code {{
-    background: {t["panel"]} !important;
-    color: {t["text"]} !important;
-    border: 1px solid {t["border"]};
-  }}
-
   hr {{
     border-color: {t["border"]} !important;
-    margin: 0.35rem 0 !important;
+    margin: 0.75rem 0 !important;
   }}
 
   iframe[title="streamlit_lightweight_charts_v5.lightweight_charts_v5_component"] {{
     min-height: 620px;
   }}
-
-  /* Vega / Streamlit native charts */
   [data-testid="stVegaLiteChart"],
   [data-testid="stArrowVegaLiteChart"] {{
     background: {t["panel"]};
     border: 1px solid {t["border"]};
-    border-radius: 4px;
-    padding: 4px;
+    border-radius: 8px;
+    padding: 6px;
+  }}
+
+  .orb-section {{
+    margin: 0 0 0.85rem;
+  }}
+  .orb-section-title {{
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    margin: 0 0 0.45rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: {t["text"]};
+  }}
+  .orb-section-hint {{
+    font-size: 0.78rem;
+    font-weight: 400;
+    color: {t["muted"]};
+  }}
+  .orb-section-label {{
+    color: {t["muted"]};
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    margin: 0 0 8px;
   }}
 
   .orb-panel {{
     background: {t["panel"]};
     border: 1px solid {t["border"]};
-    border-radius: 4px;
-    padding: 10px 12px;
+    border-radius: 8px;
+    padding: 12px 14px;
     color: {t["text"]};
     min-width: 0;
   }}
-  /* History/Forward: keep FUNNEL flush to the right column edge. */
   .orb-funnel-slot {{
     display: flex;
     justify-content: flex-end;
@@ -261,28 +269,28 @@ def inject_css() -> str:
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 12px;
-    margin: 0;
-    letter-spacing: 0.02em;
+    gap: 8px 14px;
+    margin: 0 0 0.75rem;
   }}
   .orb-topbar > .orb-delay {{
     margin-left: auto;
-    max-width: min(420px, 100%);
+    max-width: min(460px, 100%);
     text-align: right;
     white-space: normal;
-    line-height: 1.35;
-    font-size: 11px;
+    line-height: 1.4;
+    font-size: 0.78rem;
     color: {t["muted"]};
   }}
   .orb-brand {{
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.04em;
     color: {t["text"]};
+    font-size: 0.95rem;
   }}
   .orb-kpi-grid {{
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 6px;
+    gap: 8px;
     margin: 0;
   }}
   @media (max-width: 1100px) {{
@@ -291,54 +299,59 @@ def inject_css() -> str:
   .orb-kpi {{
     background: {t["panel"]};
     border: 1px solid {t["border"]};
-    border-radius: 4px;
-    padding: 8px 10px;
+    border-radius: 8px;
+    padding: 10px 12px;
     min-width: 0;
     overflow: hidden;
   }}
   .orb-kpi-label {{
     color: {t["muted"]};
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: help;
   }}
   .orb-kpi-value {{
     color: {t["text"]};
-    font-size: 14px;
-    margin-top: 2px;
-    line-height: 1.3;
+    font-size: 0.98rem;
+    font-weight: 500;
+    margin-top: 4px;
+    line-height: 1.35;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }}
+  .orb-kpi-value.orb-wrap {{
+    white-space: normal;
+    font-size: 0.85rem;
+    line-height: 1.3;
+  }}
   .orb-context-grid {{
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: 8px;
     margin: 0;
   }}
   @media (max-width: 800px) {{
     .orb-context-grid {{ grid-template-columns: 1fr; }}
   }}
-  .orb-section-label {{
-    color: {t["muted"]};
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    margin: 2px 0 4px;
-  }}
   .orb-tile-grid {{
     display: grid;
-    gap: 6px;
-    margin: 0 0 10px;
+    gap: 8px;
+    margin: 0 0 12px;
   }}
   .orb-tile-value {{
     color: {t["text"]};
-    font-size: 18px;
+    font-size: 1.05rem;
+    font-family: {mono};
     margin-top: 4px;
   }}
   .orb-review-card {{
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -357,12 +370,35 @@ def inject_css() -> str:
   .orb-down {{ color: {t["down"]} !important; }}
   .orb-accent {{ color: {t["accent"]} !important; }}
   .orb-live-pill {{
-    background: #12261a;
+    background: #14301f;
     color: {t["up"]};
-    padding: 2px 8px;
-    border-radius: 3px;
-    font-size: 11px;
-    letter-spacing: 0.06em;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }}
+  .orb-tip {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid {t["border"]};
+    color: {t["muted"]};
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: help;
+  }}
+  .orb-legend {{
+    color: {t["muted"]};
+    font-size: 0.78rem;
+    margin-top: 0.35rem;
+  }}
+  .orb-danger {{
+    border-color: #5a2a2a !important;
+    background: #1a1010 !important;
   }}
 </style>
 """

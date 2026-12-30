@@ -17,6 +17,10 @@
 
 set -euo pipefail
 
+# Prevent Git Bash from turning container:/app/... into host junk dirs like "data;C".
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
@@ -53,9 +57,6 @@ for arg in "$@"; do
     --commit) DO_COMMIT=1 ;;
     --push) DO_PUSH=1 ;;
     --test) DO_TEST=1 ;;
-    --rebuild)
-      # Kept for backward compatibility; rebuild is always performed.
-      ;;
     --no-backtest) DO_BACKTEST=0 ;;
     -h|--help)
       usage

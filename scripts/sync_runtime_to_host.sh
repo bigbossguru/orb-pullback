@@ -3,6 +3,10 @@
 # Uses `docker compose cp` only (Git Bash rewrites `sh`/`test` on Windows).
 set -euo pipefail
 
+# Prevent Git Bash from turning dashboard:/app/... into host junk dirs like "data;C".
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 

@@ -39,6 +39,7 @@ from orb_pullback.dashboard.formatters import (
 )
 from orb_pullback.dashboard.funnel_viz import funnel_donuts_html, normalize_funnel_stages
 from orb_pullback.dashboard.theme import TOKENS, inject_css
+from orb_pullback.dashboard.tips_ru import tip
 from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
 from orb_pullback.indicators.or_levels import compute_or
@@ -46,6 +47,32 @@ from orb_pullback.indicators.vwap import session_vwap
 from orb_pullback.report.artifacts import load_day_annotation
 from orb_pullback.report.metrics import compute_metrics, verdict
 from orb_pullback.report.verdict import load_forward_trades, load_trades_csv
+
+
+def _tip_mark(key: str) -> str:
+    text = tip(key)
+    if not text:
+        return ""
+    safe = html.escape(text)
+    return f'<span class="orb-tip" title="{safe}">?</span>'
+
+
+def _kpi_cell(label: str, value_html: str, tip_key: str, value_cls: str = "orb-kpi-value") -> str:
+    return (
+        f'<div class="orb-kpi"><div class="orb-kpi-label" title="{html.escape(tip(tip_key))}">'
+        f"{html.escape(label)} {_tip_mark(tip_key)}</div>"
+        f'<div class="{value_cls}">{value_html}</div></div>'
+    )
+
+
+def _section(title: str, hint: str = "") -> str:
+    hint_html = (
+        f'<span class="orb-section-hint">· {html.escape(hint)}</span>' if hint else ""
+    )
+    return (
+        f'<div class="orb-section"><div class="orb-section-title">'
+        f"<span>{html.escape(title)}</span>{hint_html}</div></div>"
+    )
 
 
 def _reports() -> Path:
@@ -237,11 +264,11 @@ def _stats_block(sample: str, instrument: str) -> None:
     summary = _load_summary(instrument, sample)
     funnel = _load_funnel(instrument, sample)
 
-    st.subheader(f"Статистика — {sample}")
-    if summary and summary.get("frequency_note"):
-        st.caption(summary["frequency_note"])
-    if summary and summary.get("account_skip_rate") is not None:
-        st.caption(f"Account sim skip rate: {float(summary['account_skip_rate']):.1%}")
+    sample_label = "История" if sample == "history" else "Forward"
+    st.markdown(
+        _section("Выборка", f"{sample_label} · {instrument}"),
+        unsafe_allow_html=True,
+    )
     if summary and summary.get("volume_halt"):
         st.error("VOLUME HALT — объёмы ненадёжны (§3.1). Эта выборка не для выводов.")
 
@@ -257,7 +284,6 @@ def _stats_block(sample: str, instrument: str) -> None:
             else None
         )
     else:
-        # History, and non-MNQ forward: CSV cards only. Official verdict stays MNQ.
         metrics, trades = _metrics_from_csv(path)
 
     volume_halt = bool(summary and summary.get("volume_halt"))
@@ -268,27 +294,53 @@ def _stats_block(sample: str, instrument: str) -> None:
         volume_halt=volume_halt,
     )
     if plan.show_mnq_only_note:
-        st.info("Forward-вердикт и официальная выборка — только MNQ (§9).")
+        st.caption("Официальный вердикт — только MNQ (§9).")
 
     if plan.claim_empty_sample:
-        st.info("Нет сделок в этой выборке")
+        msg = "Нет сделок в этой выборке"
         if sample == "forward" and instrument == "MNQ":
-            st.warning("Недостаточно данных")
+            msg += " · недостаточно данных для вердикта"
+        st.info(msg)
     elif plan.show_metric_cards:
-        c1, c2, c3, c4, c5 = st.columns(5)
-        c1.metric("N", metrics.n)
-        c2.metric("Win%", f"{metrics.win_rate:.1%}")
-        c3.metric("E (R)", f"{metrics.expectancy_r:.3f}")
-        c4.metric("PF", f"{metrics.profit_factor:.2f}")
-        c5.metric("DD (R)", f"{metrics.max_dd_r:.2f}")
-        st.caption(f"95% CI E: [{metrics.ci_low:.3f}, {metrics.ci_high:.3f}] · loss streak {metrics.max_loss_streak}")
+        verdict_text = "—"
+        if plan.verdict_action == "call":
+            verdict_text = verdict(metrics, cfg)
+            if metrics.n < int(cfg["verdict"]["min_forward_trades_mnq"]):
+                st.caption("Недостаточно данных для официального вердикта")
+        elif plan.verdict_action == "history_disclaimer":
+            verdict_text = "описание (§9.1)"
+
+        e_cls = "orb-kpi-value"
+        if metrics.expectancy_r > 0:
+            e_cls = "orb-kpi-value orb-up"
+        elif metrics.expectancy_r < 0:
+            e_cls = "orb-kpi-value orb-down"
+        st.markdown(
+            '<div class="orb-kpi-grid" style="grid-template-columns:repeat(6,minmax(0,1fr));">'
+            + _kpi_cell("Сделки", str(metrics.n), "n")
+            + _kpi_cell("Win%", f"{metrics.win_rate:.1%}", "win")
+            + _kpi_cell("E (R)", f"{metrics.expectancy_r:.3f}", "expectancy", e_cls)
+            + _kpi_cell("PF", f"{metrics.profit_factor:.2f}", "pf")
+            + _kpi_cell("DD (R)", f"{metrics.max_dd_r:.2f}", "dd")
+            + _kpi_cell(
+                "Вердикт",
+                html.escape(verdict_text),
+                "verdict",
+                "orb-kpi-value orb-wrap",
+            )
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        if summary and summary.get("account_skip_rate") is not None:
+            st.caption(
+                f"Доля пропущенных сделок (счёт 0 контрактов, §6.2): "
+                f"{float(summary['account_skip_rate']):.1%}"
+            )
         dd_marked = [t for t in trades if "DD_WARN_10R" in (t.marked or "")]
         if dd_marked:
-            st.warning(f"Просадка 10R от пика отмечена на {len(dd_marked)} сделке(ах) (§6.3)")
-        if plan.verdict_action == "call":
-            vtext = verdict(metrics, cfg)
-            if metrics.n < int(cfg["verdict"]["min_forward_trades_mnq"]):
-                st.warning("Недостаточно данных")
+            st.warning(f"Просадка 10R от пика: {len(dd_marked)} сделок(и) (§6.3)")
+        with st.expander("Детали статистики (CI, стороны, CSV)"):
+            side_bits: list[str] = []
             for side in ("long", "short"):
                 side_trades = [t for t in trades if t.side == side]
                 if not side_trades:
@@ -298,36 +350,36 @@ def _stats_block(sample: str, instrument: str) -> None:
                     samples=int(cfg["verdict"]["bootstrap_samples"]),
                     seed=int(cfg["verdict"]["bootstrap_seed"]),
                 )
-                st.caption(
-                    f"{side}: n={sm.n} E={sm.expectancy_r:.3f}R PF={sm.profit_factor:.2f} DD={sm.max_dd_r:.2f}R"
+                side_bits.append(
+                    f"{side}: n={sm.n} E={sm.expectancy_r:.3f}R PF={sm.profit_factor:.2f}"
                 )
-            st.write("Вердикт:", vtext)
-        elif plan.verdict_action == "history_disclaimer":
-            st.write("Вердикт:", "История — выводы о матожидании запрещены (§9.1)")
+            st.caption(
+                f"95% CI E: [{metrics.ci_low:.3f}, {metrics.ci_high:.3f}] · streak {metrics.max_loss_streak}"
+                + ((" · " + " · ".join(side_bits)) if side_bits else "")
+            )
+            if summary and summary.get("frequency_note"):
+                st.caption(str(summary["frequency_note"]))
+            if path.exists():
+                _df(pd.read_csv(path))
 
-    # Design: funnel ~280px in the right column beside equity (even when equity is empty).
     if trades or funnel:
-        left, right = st.columns([3, 1])
-        with left:
-            if trades:
-                curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
-                st.line_chart(curve)
-            else:
-                st.caption("Кривая R появится после первых сделок в этой выборке.")
-        with right:
-            if funnel:
-                stages = normalize_funnel_stages(funnel)
-                # Pin funnel to the column's right edge (align with page/chart right).
-                st.markdown(
-                    '<div class="orb-funnel-slot">'
-                    + funnel_donuts_html(stages, width_px=280)
-                    + "</div>",
-                    unsafe_allow_html=True,
-                )
-
-    if trades and path.exists():
-        with st.expander("All trades"):
-            _df(pd.read_csv(path))
+        with st.expander("Кривая R и воронка"):
+            left, right = st.columns([3, 1])
+            with left:
+                if trades:
+                    curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
+                    st.line_chart(curve)
+                else:
+                    st.caption("Кривая R появится после первых сделок.")
+            with right:
+                if funnel:
+                    stages = normalize_funnel_stages(funnel)
+                    st.markdown(
+                        '<div class="orb-funnel-slot">'
+                        + funnel_donuts_html(stages, width_px=280)
+                        + "</div>",
+                        unsafe_allow_html=True,
+                    )
 
     if summary and summary.get("excluded_days"):
         with st.expander(f"Исключённые дни ({len(summary['excluded_days'])})"):
@@ -456,12 +508,23 @@ def _apply_trade_day_jump(jump_key: str, date_key: str, dates: list[date]) -> No
         st.session_state[f"{jump_key}_missing"] = jumped.isoformat()
 
 
-def _sample_tab(sample: str, cfg: dict) -> None:
+def _backtest_tab(cfg: dict) -> None:
+    """Single Backtest screen: history | forward + day chart; review tucked away."""
+    sample_label = st.radio(
+        "Выборка",
+        options=["История", "Forward"],
+        horizontal=True,
+        key="backtest_sample",
+        help="История — описание. Forward — официальная выборка после lock (§9).",
+    )
+    sample = "history" if sample_label == "История" else "forward"
+    if sample == "forward":
+        st.caption("Official forward = post-16:20 live recalc (§8.3).")
+
     instruments = list(cfg["instruments"])
-    # Controls first (one row) so stats/chart aren't split by mid-page dropdowns.
     c_inst, c_date, c_jump = st.columns([1, 1, 1])
     with c_inst:
-        instrument = st.selectbox("Инструмент", instruments, key=f"inst_{sample}")
+        instrument = st.selectbox("Инструмент", instruments, key="inst_backtest")
 
     dates = list_saved_dates(instrument, "5m")
     trades_path = _reports() / f"trades_{instrument}_{sample}.csv"
@@ -471,8 +534,8 @@ def _sample_tab(sample: str, cfg: dict) -> None:
         if not tdf.empty and "date" in tdf.columns:
             trade_dates = sorted({date.fromisoformat(str(x)) for x in tdf["date"].tolist()})
 
-    date_key = f"date_{sample}_{instrument}"
-    jump_key = f"jump_{sample}_{instrument}"
+    date_key = f"date_backtest_{sample}_{instrument}"
+    jump_key = f"jump_backtest_{sample}_{instrument}"
     d: date | None = None
     if dates:
         if date_key not in st.session_state or st.session_state[date_key] not in dates:
@@ -501,15 +564,18 @@ def _sample_tab(sample: str, cfg: dict) -> None:
 
     _stats_block(sample, instrument)
 
-    if d is None:
-        return
-    if trades_path.exists():
-        tdf = pd.read_csv(trades_path)
-        day_rows = tdf[tdf["date"].astype(str) == d.isoformat()] if not tdf.empty else tdf
-        if day_rows is not None and not day_rows.empty:
-            st.write("Сделки дня:")
-            _df(day_rows)
-    _day_view(instrument, sample if sample == "forward" else "history", d)
+    if d is not None:
+        st.markdown(_section("День", "график сессии"), unsafe_allow_html=True)
+        _day_view(instrument, sample if sample == "forward" else "history", d)
+        if trades_path.exists():
+            tdf = pd.read_csv(trades_path)
+            day_rows = tdf[tdf["date"].astype(str) == d.isoformat()] if not tdf.empty else tdf
+            if day_rows is not None and not day_rows.empty:
+                with st.expander("Сделки выбранного дня"):
+                    _df(day_rows)
+
+    with st.expander("Ручная проверка (Review §10.3)"):
+        _review_tab()
 
 
 def _live_tab(cfg: dict) -> None:
@@ -528,8 +594,10 @@ def _live_tab(cfg: dict) -> None:
             f'<span class="orb-muted">v{html.escape(str(__version__))}</span>'
             '<span class="orb-live-pill">● LIVE</span>'
             f'<span class="orb-muted">{html.escape(instrument)} · paper</span>'
-            f'<span class="orb-muted2">config <span class="orb-accent">{html.escape(short_hash)}</span></span>'
-            f'<span class="orb-delay">{html.escape(delay)}</span>'
+            f'<span class="orb-muted2" title="{html.escape(tip("lock_hash"))}">'
+            f'config <span class="orb-accent orb-hash">{html.escape(short_hash)}</span></span>'
+            f'<span class="orb-delay" title="{html.escape(tip("yahoo_delay"))}">'
+            f"{html.escape(delay)}</span>"
             "</div>"
         ),
         unsafe_allow_html=True,
@@ -540,16 +608,17 @@ def _live_tab(cfg: dict) -> None:
 
         _ar(interval=60_000, key="live_refresh")
     except Exception:
-        st.caption("Автообновление: перезагрузите вкладку или поставьте streamlit-autorefresh")
+        pass
 
+    alerts: list[tuple[str, str]] = []
     lock_p = _state_dir() / "rules_lock.json"
     if lock_p.exists():
         lock = json.loads(lock_p.read_text(encoding="utf-8"))
         reason = rules_lock_mismatch(lock)
         if reason:
-            st.error(f"{reason} — forward append заблокирован. Запустите lock_rules.py")
+            alerts.append(("error", f"{reason} — forward append заблокирован. Запустите lock_rules.py"))
     else:
-        st.warning("Нет rules_lock.json — официальный forward не пишется")
+        alerts.append(("warning", "Нет rules_lock.json — официальный forward не пишется"))
 
     hb_path = _state_dir() / "live_heartbeat.json"
     state_p = _state_dir() / "live_state.json"
@@ -560,9 +629,17 @@ def _live_tab(cfg: dict) -> None:
     if hb_exists:
         hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
     else:
-        st.info("Нет heartbeat — `docker compose up -d live`")
+        alerts.append(("info", "Нет heartbeat — `docker compose up -d live`"))
     if state_exists:
         state_data = json.loads(state_p.read_text(encoding="utf-8"))
+
+    for kind, text in alerts:
+        if kind == "error":
+            st.error(text)
+        elif kind == "warning":
+            st.warning(text)
+        else:
+            st.info(text)
 
     status = hb_data.get("status") or state_data.get("data_status") or "—"
     phase = hb_data.get("phase") or state_data.get("phase") or "—"
@@ -609,22 +686,17 @@ def _live_tab(cfg: dict) -> None:
     pos_text = html.escape(summarize_position(position))
     atr_text = html.escape(_atr_filter_text(ann))
     last_text = html.escape(format_last_bar(last_bar))
+    st.markdown(_section("Статус", "состояние paper-сессии"), unsafe_allow_html=True)
     st.markdown(
         (
             '<div class="orb-kpi-grid">'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">Status</div>'
-            f'<div class="{status_cls}">{html.escape(str(status))}</div></div>'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">Phase</div>'
-            f'<div class="orb-kpi-value">{html.escape(str(phase))}</div></div>'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">Day PnL</div>'
-            f'<div class="{day_r_cls}">{day_r_text}</div></div>'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">Position</div>'
-            f'<div class="orb-kpi-value">{pos_text}</div></div>'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">ATR / Filter</div>'
-            f'<div class="orb-kpi-value">{atr_text}</div></div>'
-            f'<div class="orb-kpi"><div class="orb-kpi-label">Last Bar</div>'
-            f'<div class="orb-kpi-value">{last_text}</div></div>'
-            "</div>"
+            + _kpi_cell("Статус", html.escape(str(status)), "status", status_cls)
+            + _kpi_cell("Фаза", html.escape(str(phase)), "phase")
+            + _kpi_cell("День PnL", day_r_text, "day_pnl", day_r_cls)
+            + _kpi_cell("Позиция", pos_text, "position")
+            + _kpi_cell("ATR / фильтр", atr_text, "atr_filter")
+            + _kpi_cell("Последний бар", last_text, "last_bar")
+            + "</div>"
         ),
         unsafe_allow_html=True,
     )
@@ -634,15 +706,18 @@ def _live_tab(cfg: dict) -> None:
     message = hb_data.get("message") or state_data.get("message") or "—"
     setup_text = html.escape(summarize_order(order, in_position=bool(position)))
     msg_text = html.escape(str(message))
+    st.markdown(_section("Позиция / ордер", "человеческое резюме, не JSON"), unsafe_allow_html=True)
     st.markdown(
         (
             '<div class="orb-context-grid">'
             '<div class="orb-panel">'
-            f'<div class="orb-kpi-label">Setup / Order</div>'
+            f'<div class="orb-kpi-label" title="{html.escape(tip("setup_order"))}">'
+            f'Ордер / сетап {_tip_mark("setup_order")}</div>'
             f'<div class="orb-muted2" style="margin-top:6px;">{setup_text}</div>'
             "</div>"
             '<div class="orb-panel">'
-            f'<div class="orb-kpi-label">Message</div>'
+            f'<div class="orb-kpi-label" title="{html.escape(tip("message"))}">'
+            f'Сообщение {_tip_mark("message")}</div>'
             f'<div class="orb-muted2" style="margin-top:6px;">{msg_text}</div>'
             "</div>"
             "</div>"
@@ -650,6 +725,7 @@ def _live_tab(cfg: dict) -> None:
         unsafe_allow_html=True,
     )
 
+    st.markdown(_section("Сессия", "график 5m · ET"), unsafe_allow_html=True)
     if chart_day is not None:
         st.caption(live_chart_caption(chart_day, session_day, fallback=chart_fallback))
         _day_view(instrument, "live", chart_day)
@@ -657,14 +733,12 @@ def _live_tab(cfg: dict) -> None:
         st.info("Нет свечей для графика")
 
     trades_today = state_data.get("trades_today") or hb_data.get("trades_today") or []
-    st.markdown("**Trades today**")
-    if trades_today:
-        _df(pd.DataFrame(trades_today))
-    else:
-        st.caption("—")
-
-    if hb_exists or state_exists:
-        with st.expander("Heartbeat / raw state"):
+    with st.expander("Сделки сегодня и служебное"):
+        if trades_today:
+            _df(pd.DataFrame(trades_today))
+        else:
+            st.caption("Сделок пока нет")
+        if hb_exists or state_exists:
             st.json({"heartbeat": hb_data, "state": state_data})
 
 
@@ -731,8 +805,8 @@ def _session_timeline(session: dict) -> str:
             "</div>"
         )
     return (
-        '<div class="orb-panel" style="margin-bottom:10px;">'
-        '<div class="orb-section-label">SESSION</div>'
+        '<div class="orb-panel" style="margin-bottom:12px;">'
+        '<div class="orb-section-label">Сессия (cutoff)</div>'
         f'<div style="display:flex;align-items:flex-end;gap:8px;">{"".join(parts)}</div>'
         "</div>"
     )
@@ -750,7 +824,7 @@ def _compact_rows(pairs: list[tuple[str, str]]) -> str:
         )
     return (
         '<div class="orb-panel">'
-        '<div class="orb-section-label">VERDICT</div>'
+        '<div class="orb-section-label">Вердикт / пороги</div>'
         f"{''.join(lines)}</div>"
     )
 
@@ -759,8 +833,8 @@ def _on_off(enabled: bool) -> str:
     return "on" if enabled else "off"
 
 
-def _filter_rows(cfg: dict) -> list[tuple[str, str, str]]:
-    """(name, on/off, threshold summary) for Params FILTERS — defaults match engine."""
+def _filter_rows(cfg: dict) -> list[tuple[str, str, str, str]]:
+    """(name, on/off, threshold summary, tip_key) for Params FILTERS."""
     or_f = cfg.get("or_filter") or {}
     impulse = cfg.get("impulse") or {}
     pullback = cfg.get("pullback") or {}
@@ -773,86 +847,100 @@ def _filter_rows(cfg: dict) -> list[tuple[str, str, str]]:
             "OR width / ATR",
             _on_off(bool(or_f.get("enabled", True))),
             f"{w_min} – {w_max}",
+            "or_width",
         ),
         (
             "OR volume ≥ avg",
             _on_off(bool(or_f.get("require_volume_vs_avg", True))),
             f"lookback {_fmt_num((cfg.get('avg_volume') or {}).get('lookback_sessions', 14))}",
+            "or_volume",
         ),
         (
             "Impulse body/close",
             _on_off(bool(impulse.get("require_body_shape", True))),
             f"body≥{_fmt_num(impulse.get('body_to_range_min'))} close≥{_fmt_num(impulse.get('close_location_min'))}",
+            "impulse_body",
         ),
         (
             "Impulse volume",
             _on_off(bool(impulse.get("require_volume", True))),
             f"≥ {_fmt_num(impulse.get('volume_vs_avg_min'))}× slot avg",
+            "impulse_volume",
         ),
         (
             "VWAP slope",
             _on_off(bool(impulse.get("require_vwap_slope", True))),
             f"lookback {_fmt_num(impulse.get('vwap_lookback_bars'))} bars",
+            "vwap_slope",
         ),
         (
             "Touch ORH/ORL",
             _on_off(bool(pullback.get("require_touch", True))),
             f"offset {_fmt_num(pullback.get('touch_offset_w'))}×W",
+            "touch",
         ),
         (
             "Close vs mid",
             _on_off(bool(pullback.get("require_close_vs_mid", True))),
             "reject through mid",
+            "mid",
         ),
         (
             "Pullback vol < impulse",
             _on_off(bool(pullback.get("require_volume_less", True))),
             "avg PB vol",
+            "pb_volume",
         ),
         (
             "Max stop × W",
             _on_off(bool(pullback.get("require_max_stop", True))),
             f"≤ {_fmt_num(pullback.get('max_stop_distance_w'))}×W",
+            "max_stop",
         ),
         (
             "Pullback window",
             "on",
             f"{_fmt_num(pullback.get('window_bars'))} bars · order {_fmt_num(pullback.get('order_active_bars'))}",
+            "pb_window",
         ),
         (
             "Reward / risk",
             "on",
             _fmt_num(targets.get("reward_risk")),
+            "reward_risk",
         ),
         (
             "Max trades / day",
             "on",
             _fmt_num(limits.get("max_trades_per_day")),
+            "max_trades",
         ),
         (
             "Stop after winning day",
             _on_off(bool(limits.get("stop_after_winning_day", True))),
-            "limits",
-        ),
+            "после плюсового дня",
+            "stop_win",
+        )
     ]
 
 
 def _filters_panel(cfg: dict) -> str:
     lines = []
-    for name, state, detail in _filter_rows(cfg):
+    for name, state, detail, tip_key in _filter_rows(cfg):
         tone = "orb-up" if state == "on" else "orb-down"
+        tip_attr = html.escape(tip(tip_key))
         lines.append(
-            f'<div style="display:flex;justify-content:space-between;gap:12px;padding:5px 0;'
-            f'border-bottom:1px solid {TOKENS["border"]};align-items:baseline;">'
-            f'<span style="color:{TOKENS["text"]};">{html.escape(name)}</span>'
+            f'<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;'
+            f'border-bottom:1px solid {TOKENS["border"]};align-items:baseline;" title="{tip_attr}">'
+            f'<span style="color:{TOKENS["text"]};cursor:help;">{html.escape(name)} {_tip_mark(tip_key)}</span>'
             f'<span class="orb-mono" style="text-align:right;">'
             f'<span class="{tone}">{html.escape(state)}</span>'
             f'<span class="orb-muted2"> · {html.escape(detail)}</span>'
             f"</span></div>"
         )
     return (
-        '<div class="orb-panel" style="margin-bottom:10px;">'
-        '<div class="orb-section-label">FILTERS</div>'
+        '<div class="orb-panel" style="margin-bottom:12px;">'
+        '<div class="orb-section-label">Фильтры (locked)</div>'
         f"{''.join(lines)}</div>"
     )
 
@@ -903,10 +991,11 @@ def params_tab_html(
         ("Reward / risk", _fmt_num(targets.get("reward_risk"))),
     ]
     return (
-        f'<div class="orb-panel" style="margin-bottom:10px;">'
-        f"<strong>locked</strong> <code>{html.escape(digest[:8])}</code> {badge}{explore_bit}"
+        f'<div class="orb-panel" style="margin-bottom:12px;" title="{html.escape(tip("lock_hash"))}">'
+        f"<strong>Locked rules</strong> <code class=\"orb-hash\">{html.escape(digest[:8])}</code> "
+        f"{badge}{explore_bit} {_tip_mark('lock_hash')}"
         f"</div>"
-        '<div class="orb-section-label">COSTS</div>'
+        '<div class="orb-section-label">Издержки</div>'
         f"{_tile_grid(cost_tiles, 3)}"
         f"{_filters_panel(cfg)}"
         f"{_session_timeline(cfg.get('session') or {})}"
@@ -923,6 +1012,10 @@ def _params_tab(cfg: dict) -> None:
     explore_h = config_hash(source="runtime")
 
     st.markdown(
+        _section("Locked snapshot", "официальные правила для Live/Forward"),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
         params_tab_html(
             locked_cfg,
             digest=locked_h,
@@ -931,10 +1024,6 @@ def _params_tab(cfg: dict) -> None:
         ),
         unsafe_allow_html=True,
     )
-    st.caption(
-        "Explore пересчитывает History/Review под draft в volume. "
-        "Live/Forward всегда на locked. Lock фиксирует draft и обнуляет forward (§9.2)."
-    )
 
     or_f = dict(runtime.get("or_filter") or {})
     impulse = dict(runtime.get("impulse") or {})
@@ -942,8 +1031,14 @@ def _params_tab(cfg: dict) -> None:
     targets = dict(runtime.get("targets") or {})
     limits = dict(runtime.get("limits") or {})
 
+    st.markdown(
+        _section("Explore draft", "черновик только для History · не влияет на Live/Forward"),
+        unsafe_allow_html=True,
+    )
+    st.caption(tip("explore"))
+
     with st.form("params_explore_form"):
-        st.markdown("##### Strategy draft (Explore)")
+        st.markdown("##### Черновик стратегии")
         c1, c2, c3 = st.columns(3)
         with c1:
             or_enabled = st.checkbox("OR width filter", value=bool(or_f.get("enabled", True)))
@@ -1069,9 +1164,16 @@ def _params_tab(cfg: dict) -> None:
         )
 
     st.markdown("---")
-    st.markdown("##### Lock & forward")
-    st.warning("Lock копирует draft → locked, обновляет rules_lock и **архивирует forward** (§9.2).")
-    confirm = st.checkbox("I understand this voids the forward sample")
+    st.markdown(
+        _section("Lock & forward", "опасная зона · обнуляет официальную выборку"),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="orb-panel orb-danger">Lock копирует draft → locked, обновляет rules_lock '
+        "и <strong>архивирует forward</strong> (§9.2).</div>",
+        unsafe_allow_html=True,
+    )
+    confirm = st.checkbox("Понимаю: это обнуляет forward-выборку")
     if st.button("Lock & reset forward", disabled=not confirm, type="primary"):
         result = lock_runtime_and_void_forward()
         if result.get("ok"):
@@ -1141,20 +1243,13 @@ def main() -> None:
     st.markdown(inject_css(), unsafe_allow_html=True)
     # Live/Forward/official digests always use locked (or factory if never locked).
     cfg = load_config(source="locked")
-    tab_live, tab_hist, tab_fwd, tab_params, tab_review = st.tabs(
-        ["Live paper", "History", "Forward", "Params", "Review"]
-    )
+    tab_live, tab_backtest, tab_params = st.tabs(["Live", "Backtest", "Params"])
     with tab_live:
         _live_tab(cfg)
-    with tab_hist:
-        _sample_tab("history", cfg)
-    with tab_fwd:
-        st.caption("Official forward = post-16:20 live recalc (§8.3). Live ignores Explore draft.")
-        _sample_tab("forward", cfg)
+    with tab_backtest:
+        _backtest_tab(cfg)
     with tab_params:
         _params_tab(cfg)
-    with tab_review:
-        _review_tab()
 
 
 if __name__ == "__main__":
