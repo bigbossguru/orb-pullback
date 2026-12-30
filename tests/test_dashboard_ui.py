@@ -453,6 +453,14 @@ def test_volume_halt_suppresses_pass_verdict():
     assert halted_history.verdict_action == "history_disclaimer"
 
 
+def test_stats_block_keeps_funnel_in_right_column_even_without_trades():
+    """Design: funnel ~280px beside equity; empty sample must not drop it full-left alone."""
+    src = inspect.getsource(_stats_block)
+    assert "st.columns([3, 1])" in src
+    # Must not have a funnel-only branch that skips the side-by-side columns.
+    assert "Avoid empty 3:1 column" not in src
+
+
 def test_stats_block_gates_empty_sample_and_verdict():
     src = inspect.getsource(_stats_block)
     assert "metrics, trades = None, []" not in src

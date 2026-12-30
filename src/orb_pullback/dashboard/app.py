@@ -296,21 +296,19 @@ def _stats_block(sample: str, instrument: str) -> None:
         elif plan.verdict_action == "history_disclaimer":
             st.write("Вердикт:", "История — выводы о матожидании запрещены (§9.1)")
 
-    if trades and funnel:
+    # Design: funnel ~280px in the right column beside equity (even when equity is empty).
+    if trades or funnel:
         left, right = st.columns([3, 1])
         with left:
-            curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
-            st.line_chart(curve)
+            if trades:
+                curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
+                st.line_chart(curve)
+            else:
+                st.caption("Кривая R появится после первых сделок в этой выборке.")
         with right:
-            stages = normalize_funnel_stages(funnel)
-            st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
-    elif trades:
-        curve = pd.Series([t.r_multiple for t in trades], name="equity_R").cumsum()
-        st.line_chart(curve)
-    elif funnel:
-        # Avoid empty 3:1 column that leaves a huge blank beside the funnel.
-        stages = normalize_funnel_stages(funnel)
-        st.markdown(funnel_donuts_html(stages, width_px=320), unsafe_allow_html=True)
+            if funnel:
+                stages = normalize_funnel_stages(funnel)
+                st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
 
     if trades and path.exists():
         with st.expander("All trades"):

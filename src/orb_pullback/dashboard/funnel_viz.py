@@ -84,11 +84,13 @@ def funnel_donuts_html(stages: list[FunnelStage], *, width_px: int = 280) -> str
             f"</div></div>"
         )
     return (
-        f'<div class="orb-panel" style="width:{width_px}px;max-width:100%;">'
-        f'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">'
+        f'<div class="orb-panel orb-funnel" style="width:{width_px}px;max-width:100%;'
+        f'display:flex;flex-direction:column;box-sizing:border-box;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:baseline;'
+        f'margin-bottom:8px;width:100%;flex-shrink:0;">'
         f'<div class="orb-section-label" style="margin:0;">FUNNEL</div>'
         f'<div class="orb-muted2" style="font-size:10px;">e2e <span style="color:{t["text"]}">{e2e*100:.0f}%</span></div>'
         f"</div>"
-        f'<div style="display:flex;flex-direction:column;gap:6px;">{"".join(rows)}</div>'
+        f'<div style="display:flex;flex-direction:column;gap:6px;width:100%;">{"".join(rows)}</div>'
         f"</div>"
     )
