@@ -459,6 +459,15 @@ def test_stats_block_keeps_funnel_in_right_column_even_without_trades():
     assert "st.columns([3, 1])" in src
     # Must not have a funnel-only branch that skips the side-by-side columns.
     assert "Avoid empty 3:1 column" not in src
+    assert "orb-funnel-slot" in src
+
+
+def test_theme_pins_funnel_slot_to_right():
+    from orb_pullback.dashboard.theme import inject_css
+
+    css = inject_css()
+    assert ".orb-funnel-slot" in css
+    assert "justify-content: flex-end" in css
 
 
 def test_stats_block_gates_empty_sample_and_verdict():

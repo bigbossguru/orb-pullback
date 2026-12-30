@@ -248,6 +248,15 @@ def inject_css() -> str:
     color: {t["text"]};
     min-width: 0;
   }}
+  /* History/Forward: keep FUNNEL flush to the right column edge. */
+  .orb-funnel-slot {{
+    display: flex;
+    justify-content: flex-end;
+    width: 100%;
+  }}
+  .orb-funnel-slot > .orb-funnel {{
+    margin-left: auto;
+  }}
   .orb-topbar {{
     display: flex;
     flex-wrap: wrap;

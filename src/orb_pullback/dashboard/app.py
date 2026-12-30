@@ -308,7 +308,13 @@ def _stats_block(sample: str, instrument: str) -> None:
         with right:
             if funnel:
                 stages = normalize_funnel_stages(funnel)
-                st.markdown(funnel_donuts_html(stages, width_px=280), unsafe_allow_html=True)
+                # Pin funnel to the column's right edge (align with page/chart right).
+                st.markdown(
+                    '<div class="orb-funnel-slot">'
+                    + funnel_donuts_html(stages, width_px=280)
+                    + "</div>",
+                    unsafe_allow_html=True,
+                )
 
     if trades and path.exists():
         with st.expander("All trades"):
