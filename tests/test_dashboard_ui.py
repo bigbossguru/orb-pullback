@@ -88,9 +88,27 @@ def test_chart_layout_is_dark():
     assert layout["layout"]["background"]["type"] == "solid"
     assert layout["layout"]["background"]["color"] == TOKENS["bg"]
     assert layout["layout"]["textColor"] == TOKENS["muted2"]
+    assert layout["localization"]["locale"] == "en-US"
     pane = chart_pane(480, [])
     assert pane["height"] == 480
     assert "height" not in pane["chart"]
+
+
+def test_chart_time_et_encodes_ny_wall_clock_as_utc():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from orb_pullback.dashboard.chart_theme import chart_time_et
+
+    et = ZoneInfo("America/New_York")
+    # Winter EST: 09:30 ET == 14:30 UTC real instant, but axis must show 09:30.
+    winter = datetime(2026, 1, 2, 9, 30, tzinfo=et)
+    assert chart_time_et(winter) == int(datetime(2026, 1, 2, 9, 30, tzinfo=timezone.utc).timestamp())
+    # Same instant given as UTC must still encode ET wall 09:30.
+    assert chart_time_et(datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)) == chart_time_et(winter)
+    # Summer EDT: 09:30 ET.
+    summer = datetime(2026, 7, 2, 9, 30, tzinfo=et)
+    assert chart_time_et(summer) == int(datetime(2026, 7, 2, 9, 30, tzinfo=timezone.utc).timestamp())
 
 
 def test_candlestick_colors_match_tokens():
@@ -211,6 +229,11 @@ def test_chart_payload_uses_dark_pascal_series():
     hist = charts[1]["series"][0]
     assert hist["type"] == "Histogram"
     assert hist["data"][0]["color"] == volume_color()
+    # 14:30 UTC on 2026-01-02 == 09:30 ET; LWC axis must receive 09:30-as-UTC.
+    from orb_pullback.dashboard.chart_theme import chart_time_et
+
+    assert candle["data"][0]["time"] == chart_time_et(idx[0])
+    assert candle["data"][0]["time"] == int(datetime(2026, 1, 2, 9, 30, tzinfo=timezone.utc).timestamp())
 
 
 def test_main_opens_live_first_with_dark_css():
@@ -265,9 +288,33 @@ def _params_cfg() -> dict:
         "primary_instrument": "MNQ",
         "instruments": {"MNQ": {"point_value": 2.0}, "MES": {"point_value": 5.0}},
         "costs": {"slippage_ticks": 1, "commission_per_contract_per_side": 1.0},
-        "or_filter": {"w_atr_min": 0.15, "w_atr_max": 0.5},
-        "impulse": {"body_to_range_min": 0.5, "close_location_min": 0.75},
-        "pullback": {"touch_offset_w": 0.25, "window_bars": 6},
+        "or_filter": {
+            "enabled": True,
+            "w_atr_min": 0.15,
+            "w_atr_max": 0.5,
+            "require_volume_vs_avg": False,
+        },
+        "impulse": {
+            "require_body_shape": True,
+            "body_to_range_min": 0.5,
+            "close_location_min": 0.75,
+            "require_volume": True,
+            "volume_vs_avg_min": 0,
+            "require_vwap_slope": True,
+            "vwap_lookback_bars": 3,
+        },
+        "pullback": {
+            "window_bars": 6,
+            "require_touch": True,
+            "touch_offset_w": 0.25,
+            "require_close_vs_mid": True,
+            "require_volume_less": True,
+            "require_max_stop": True,
+            "max_stop_distance_w": 0.75,
+            "order_active_bars": 2,
+        },
+        "avg_volume": {"lookback_sessions": 14},
+        "limits": {"max_trades_per_day": 2, "stop_after_winning_day": True},
         "targets": {"reward_risk": 2.0},
         "session": {
             "rth_start": "09:30",
@@ -298,12 +345,24 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert 'class="orb-up">locked</span>' in locked
     assert "unlocked" not in locked
     assert locked.count("orb-panel") >= 4
-    assert TOKENS["accent"] in locked  # filter tile accent border
     assert "orb-section-label" in locked
     assert "orb-tile-grid" in locked
     assert "orb-mono" in locked
-    for label in ("Slippage", "Commission", "Point value", "MNQ", "OR width", "Impulse body", "Touch", "Reward"):
+    assert "FILTERS" in locked
+    for label in (
+        "Slippage",
+        "Commission",
+        "Point value",
+        "MNQ",
+        "OR width / ATR",
+        "OR volume ≥ avg",
+        "Impulse body/close",
+        "Touch ORH/ORL",
+        "Reward / risk",
+        "Stop after winning day",
+    ):
         assert label in locked
+    assert "OR volume ≥ avg" in locked and "off" in locked  # require_volume_vs_avg False
     assert ">1<" in locked or ">1</" in locked
     assert "0.15" in locked and "0.5" in locked
     assert "0.25" in locked

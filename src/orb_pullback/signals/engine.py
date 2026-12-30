@@ -53,21 +53,35 @@ class NextSetupResult:
 
 def _cfg_thresholds() -> dict:
     cfg = load_config()
+    or_f = cfg.get("or_filter") or {}
+    impulse = cfg.get("impulse") or {}
+    pullback = cfg.get("pullback") or {}
+    session = cfg.get("session") or {}
+    targets = cfg.get("targets") or {}
     return {
-        "w_min": float(cfg["or_filter"]["w_atr_min"]),
-        "w_max": float(cfg["or_filter"]["w_atr_max"]),
-        "body": float(cfg["impulse"]["body_to_range_min"]),
-        "close_loc": float(cfg["impulse"]["close_location_min"]),
-        "vol_mult": float(cfg["impulse"]["volume_vs_avg_min"]),
-        "vwap_lb": int(cfg["impulse"]["vwap_lookback_bars"]),
-        "window": int(cfg["pullback"]["window_bars"]),
-        "touch_w": float(cfg["pullback"]["touch_offset_w"]),
-        "max_stop_w": float(cfg["pullback"]["max_stop_distance_w"]),
-        "order_bars": int(cfg["pullback"]["order_active_bars"]),
-        "last_signal": time.fromisoformat(cfg["session"].get("last_signal_bar_open", "11:20")),
-        "last_impulse": time.fromisoformat(cfg["session"].get("last_impulse_bar_open", "11:15")),
-        "last_entry": time.fromisoformat(cfg["session"]["last_entry_bar_open"]),
-        "rr": float(cfg["targets"]["reward_risk"]),
+        "or_width_enabled": bool(or_f.get("enabled", True)),
+        "w_min": float(or_f["w_atr_min"]),
+        "w_max": float(or_f["w_atr_max"]),
+        "or_volume_enabled": bool(or_f.get("require_volume_vs_avg", True)),
+        "require_body_shape": bool(impulse.get("require_body_shape", True)),
+        "body": float(impulse["body_to_range_min"]),
+        "close_loc": float(impulse["close_location_min"]),
+        "require_impulse_volume": bool(impulse.get("require_volume", True)),
+        "vol_mult": float(impulse["volume_vs_avg_min"]),
+        "require_vwap_slope": bool(impulse.get("require_vwap_slope", True)),
+        "vwap_lb": int(impulse["vwap_lookback_bars"]),
+        "window": int(pullback["window_bars"]),
+        "require_touch": bool(pullback.get("require_touch", True)),
+        "touch_w": float(pullback["touch_offset_w"]),
+        "require_close_vs_mid": bool(pullback.get("require_close_vs_mid", True)),
+        "require_volume_less": bool(pullback.get("require_volume_less", True)),
+        "require_max_stop": bool(pullback.get("require_max_stop", True)),
+        "max_stop_w": float(pullback["max_stop_distance_w"]),
+        "order_bars": int(pullback["order_active_bars"]),
+        "last_signal": time.fromisoformat(session.get("last_signal_bar_open", "11:20")),
+        "last_impulse": time.fromisoformat(session.get("last_impulse_bar_open", "11:15")),
+        "last_entry": time.fromisoformat(session["last_entry_bar_open"]),
+        "rr": float(targets["reward_risk"]),
     }
 
 
@@ -109,24 +123,29 @@ def _is_impulse(
         return False
     prev = bars.iloc[i - 1]
     o, h, l, c, v = float(row.open), float(row.high), float(row.low), float(row.close), float(row.volume)
-    lb = thr["vwap_lb"]
-    if i < lb or pd.isna(vwap.iloc[i]) or pd.isna(vwap.iloc[i - lb]):
+    if pd.isna(vwap.iloc[i]):
         return False
     vw = float(vwap.iloc[i])
-    vw3 = float(vwap.iloc[i - lb])
+    vw_slope_ok = True
+    if thr["require_vwap_slope"]:
+        lb = thr["vwap_lb"]
+        if i < lb or pd.isna(vwap.iloc[i - lb]):
+            return False
+        vw3 = float(vwap.iloc[i - lb])
+        vw_slope_ok = (vw > vw3) if side == "long" else (vw < vw3)
     if side == "long":
         if not (c > or_.orh and float(prev.close) <= or_.orh):
             return False
-        if not (c > o and c > vw and vw > vw3):
+        if not (c > o and c > vw and vw_slope_ok):
             return False
     else:
         if not (c < or_.orl and float(prev.close) >= or_.orl):
             return False
-        if not (c < o and c < vw and vw < vw3):
+        if not (c < o and c < vw and vw_slope_ok):
             return False
-    if not _body_range_ok(o, h, l, c, side, thr):
+    if thr["require_body_shape"] and not _body_range_ok(o, h, l, c, side, thr):
         return False
-    if avg_vol <= 0 or v < thr["vol_mult"] * avg_vol:
+    if thr["require_impulse_volume"] and (avg_vol <= 0 or v < thr["vol_mult"] * avg_vol):
         return False
     return True
 
@@ -158,16 +177,19 @@ def _find_setup_after_impulse(
         row = bars.iloc[j]
         o, h, l, c = float(row.open), float(row.high), float(row.low), float(row.close)
 
-        if side == "long" and c < or_.mid:
-            rejects.append(Reject(session_date, "pullback", "close_below_mid", {"time": str(bars.index[j])}))
-            return None, rejects, j
-        if side == "short" and c > or_.mid:
-            rejects.append(Reject(session_date, "pullback", "close_above_mid", {"time": str(bars.index[j])}))
-            return None, rejects, j
+        if thr["require_close_vs_mid"]:
+            if side == "long" and c < or_.mid:
+                rejects.append(Reject(session_date, "pullback", "close_below_mid", {"time": str(bars.index[j])}))
+                return None, rejects, j
+            if side == "short" and c > or_.mid:
+                rejects.append(Reject(session_date, "pullback", "close_above_mid", {"time": str(bars.index[j])}))
+                return None, rejects, j
 
-        if side == "long" and l <= or_.orh + thr["touch_w"] * or_.width:
+        if not thr["require_touch"]:
             touched = True
-        if side == "short" and h >= or_.orl - thr["touch_w"] * or_.width:
+        elif side == "long" and l <= or_.orh + thr["touch_w"] * or_.width:
+            touched = True
+        elif side == "short" and h >= or_.orl - thr["touch_w"] * or_.width:
             touched = True
 
         # Signal uses true_pullback established on an earlier bar only.
@@ -175,10 +197,11 @@ def _find_setup_after_impulse(
             if side == "long" and c > o and c > or_.orh:
                 pb = bars.iloc[pullback_start : j + 1]
                 avg_pb_vol = float(pb["volume"].mean())
-                if avg_pb_vol < impulse_vol:
+                vol_ok = (not thr["require_volume_less"]) or avg_pb_vol < impulse_vol
+                if vol_ok:
                     entry_stop = h + tick
                     stop = float(pb["low"].min()) - tick
-                    if (entry_stop - stop) > thr["max_stop_w"] * or_.width:
+                    if thr["require_max_stop"] and (entry_stop - stop) > thr["max_stop_w"] * or_.width:
                         rejects.append(
                             Reject(session_date, "signal", "stop_too_wide", {"time": str(bars.index[j])})
                         )
@@ -203,10 +226,11 @@ def _find_setup_after_impulse(
             elif side == "short" and c < o and c < or_.orl:
                 pb = bars.iloc[pullback_start : j + 1]
                 avg_pb_vol = float(pb["volume"].mean())
-                if avg_pb_vol < impulse_vol:
+                vol_ok = (not thr["require_volume_less"]) or avg_pb_vol < impulse_vol
+                if vol_ok:
                     entry_stop = l - tick
                     stop = float(pb["high"].max()) + tick
-                    if (stop - entry_stop) > thr["max_stop_w"] * or_.width:
+                    if thr["require_max_stop"] and (stop - entry_stop) > thr["max_stop_w"] * or_.width:
                         rejects.append(
                             Reject(session_date, "signal", "stop_too_wide", {"time": str(bars.index[j])})
                         )
@@ -291,12 +315,14 @@ def prepare_day(bars_5m: pd.DataFrame, ctx: DayContext) -> DaySignalResult:
     vwap = session_vwap(bars, ctx.session_date)
     result.vwap = vwap
 
-    if not (thr["w_min"] * ctx.atr <= or_.width <= thr["w_max"] * ctx.atr):
+    if thr["or_width_enabled"] and not (
+        thr["w_min"] * ctx.atr <= or_.width <= thr["w_max"] * ctx.atr
+    ):
         result.rejects.append(
             Reject(ctx.session_date, "day_filter", "or_width_vs_atr", {"W": or_.width, "ATR": ctx.atr})
         )
         return result
-    if or_.volume < ctx.avg_or_volume:
+    if thr["or_volume_enabled"] and or_.volume < ctx.avg_or_volume:
         result.rejects.append(
             Reject(
                 ctx.session_date,

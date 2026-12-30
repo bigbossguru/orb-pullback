@@ -31,18 +31,27 @@ warmup:
   eligible_sessions: 15
 
 or_filter:
+  enabled: true                 # OR width vs ATR band
   w_atr_min: 0.15
   w_atr_max: 0.50
+  require_volume_vs_avg: true   # OR volume ≥ 14-session avg
 
 impulse:
+  require_body_shape: true      # body/close location vs range
   body_to_range_min: 0.50
   close_location_min: 0.75
+  require_volume: true          # bar volume ≥ k × slot avg
   volume_vs_avg_min: 0
+  require_vwap_slope: true      # VWAP rising/falling vs lookback
   vwap_lookback_bars: 3
 
 pullback:
   window_bars: 6
+  require_touch: true           # must tag ORH/ORL ± offset×W
   touch_offset_w: 0.25
+  require_close_vs_mid: true    # no close through mid during window
+  require_volume_less: true     # avg pullback vol < impulse vol
+  require_max_stop: true        # stop distance ≤ max×W
   max_stop_distance_w: 0.75
   order_active_bars: 2
 

@@ -17,6 +17,7 @@ from orb_pullback.config import config_hash, load_config
 from orb_pullback.dashboard.chart_theme import (
     candlestick_series_options,
     chart_pane,
+    chart_time_et,
     volume_color,
 )
 from orb_pullback.dashboard.formatters import (
@@ -140,7 +141,7 @@ def _chart_payload(
             continue
         candles.append(
             {
-                "time": int(ts.timestamp()),
+                "time": chart_time_et(ts),
                 "open": float(row.open),
                 "high": float(row.high),
                 "low": float(row.low),
@@ -149,7 +150,7 @@ def _chart_payload(
         )
     volumes = [
         {
-            "time": int(ts.timestamp()),
+            "time": chart_time_et(ts),
             "value": float(row.volume) if pd.notna(row.volume) else 0.0,
             "color": volume_color(),
         }
@@ -157,14 +158,14 @@ def _chart_payload(
         if pd.notna(row.get("close"))
     ]
     vwap_line = [
-        {"time": int(ts.timestamp()), "value": float(vwap.loc[ts])}
+        {"time": chart_time_et(ts), "value": float(vwap.loc[ts])}
         for ts in vwap.dropna().index
         if ts in bars.index
     ]
     lines = []
     if or_levels is not None and len(bars):
-        t0 = int(bars.index[0].timestamp())
-        t1 = int(bars.index[-1].timestamp())
+        t0 = chart_time_et(bars.index[0])
+        t1 = chart_time_et(bars.index[-1])
         for price, color, title in [
             (or_levels.orh, TOKENS["blue"], "ORH"),
             (or_levels.orl, TOKENS["blue"], "ORL"),
@@ -342,7 +343,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
     for imp in ann.get("impulses", []):
         markers.append(
             {
-                "time": int(pd.Timestamp(imp["time"]).timestamp()),
+                "time": chart_time_et(imp["time"]),
                 "position": "belowBar",
                 "color": TOKENS["vwap"],
                 "shape": "circle",
@@ -353,7 +354,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
     for s in ann.get("setups", []):
         markers.append(
             {
-                "time": int(pd.Timestamp(s["signal_time"]).timestamp()),
+                "time": chart_time_et(s["signal_time"]),
                 "position": "aboveBar",
                 "color": TOKENS["accent"],
                 "shape": "square",
@@ -365,7 +366,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
     for t in ann.get("trades", []):
         markers.append(
             {
-                "time": int(pd.Timestamp(t["entry_time"]).timestamp()),
+                "time": chart_time_et(t["entry_time"]),
                 "position": "belowBar",
                 "color": TOKENS["up"],
                 "shape": "arrowUp" if t["side"] == "long" else "arrowDown",
@@ -374,7 +375,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
         )
         markers.append(
             {
-                "time": int(pd.Timestamp(t["exit_time"]).timestamp()),
+                "time": chart_time_et(t["exit_time"]),
                 "position": "aboveBar",
                 "color": TOKENS["down"],
                 "shape": "circle",
@@ -392,6 +393,7 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
             st.caption("День исключён: " + ann["exclude_reason"])
 
     payload = _chart_payload(bars, vwap, or_levels, markers, stop=stop, take=take)
+    st.caption("Шкала времени: America/New_York (ET)")
     lightweight_charts_v5_component(
         name=f"{instrument}-{sample}-{d}",
         charts=payload["charts"],
@@ -744,12 +746,111 @@ def _compact_rows(pairs: list[tuple[str, str]]) -> str:
     )
 
 
+def _on_off(enabled: bool) -> str:
+    return "on" if enabled else "off"
+
+
+def _filter_rows(cfg: dict) -> list[tuple[str, str, str]]:
+    """(name, on/off, threshold summary) for Params FILTERS — defaults match engine."""
+    or_f = cfg.get("or_filter") or {}
+    impulse = cfg.get("impulse") or {}
+    pullback = cfg.get("pullback") or {}
+    limits = cfg.get("limits") or {}
+    targets = cfg.get("targets") or {}
+    w_min = _fmt_num(or_f.get("w_atr_min"))
+    w_max = _fmt_num(or_f.get("w_atr_max"))
+    return [
+        (
+            "OR width / ATR",
+            _on_off(bool(or_f.get("enabled", True))),
+            f"{w_min} – {w_max}",
+        ),
+        (
+            "OR volume ≥ avg",
+            _on_off(bool(or_f.get("require_volume_vs_avg", True))),
+            f"lookback {_fmt_num((cfg.get('avg_volume') or {}).get('lookback_sessions', 14))}",
+        ),
+        (
+            "Impulse body/close",
+            _on_off(bool(impulse.get("require_body_shape", True))),
+            f"body≥{_fmt_num(impulse.get('body_to_range_min'))} close≥{_fmt_num(impulse.get('close_location_min'))}",
+        ),
+        (
+            "Impulse volume",
+            _on_off(bool(impulse.get("require_volume", True))),
+            f"≥ {_fmt_num(impulse.get('volume_vs_avg_min'))}× slot avg",
+        ),
+        (
+            "VWAP slope",
+            _on_off(bool(impulse.get("require_vwap_slope", True))),
+            f"lookback {_fmt_num(impulse.get('vwap_lookback_bars'))} bars",
+        ),
+        (
+            "Touch ORH/ORL",
+            _on_off(bool(pullback.get("require_touch", True))),
+            f"offset {_fmt_num(pullback.get('touch_offset_w'))}×W",
+        ),
+        (
+            "Close vs mid",
+            _on_off(bool(pullback.get("require_close_vs_mid", True))),
+            "reject through mid",
+        ),
+        (
+            "Pullback vol < impulse",
+            _on_off(bool(pullback.get("require_volume_less", True))),
+            "avg PB vol",
+        ),
+        (
+            "Max stop × W",
+            _on_off(bool(pullback.get("require_max_stop", True))),
+            f"≤ {_fmt_num(pullback.get('max_stop_distance_w'))}×W",
+        ),
+        (
+            "Pullback window",
+            "on",
+            f"{_fmt_num(pullback.get('window_bars'))} bars · order {_fmt_num(pullback.get('order_active_bars'))}",
+        ),
+        (
+            "Reward / risk",
+            "on",
+            _fmt_num(targets.get("reward_risk")),
+        ),
+        (
+            "Max trades / day",
+            "on",
+            _fmt_num(limits.get("max_trades_per_day")),
+        ),
+        (
+            "Stop after winning day",
+            _on_off(bool(limits.get("stop_after_winning_day", True))),
+            "limits",
+        ),
+    ]
+
+
+def _filters_panel(cfg: dict) -> str:
+    lines = []
+    for name, state, detail in _filter_rows(cfg):
+        tone = "orb-up" if state == "on" else "orb-down"
+        lines.append(
+            f'<div style="display:flex;justify-content:space-between;gap:12px;padding:5px 0;'
+            f'border-bottom:1px solid {TOKENS["border"]};align-items:baseline;">'
+            f'<span style="color:{TOKENS["text"]};">{html.escape(name)}</span>'
+            f'<span class="orb-mono" style="text-align:right;">'
+            f'<span class="{tone}">{html.escape(state)}</span>'
+            f'<span class="orb-muted2"> · {html.escape(detail)}</span>'
+            f"</span></div>"
+        )
+    return (
+        '<div class="orb-panel" style="margin-bottom:10px;">'
+        '<div class="orb-section-label">FILTERS</div>'
+        f"{''.join(lines)}</div>"
+    )
+
+
 def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
     """Read-only Params markup. Does not interpret or change strategy rules."""
     costs = cfg.get("costs") or {}
-    or_filter = cfg.get("or_filter") or {}
-    impulse = cfg.get("impulse") or {}
-    pullback = cfg.get("pullback") or {}
     targets = cfg.get("targets") or {}
     verdict_cfg = cfg.get("verdict") or {}
     data = cfg.get("data") or {}
@@ -761,18 +862,10 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
         if locked_ok
         else '<span class="orb-down">unlocked / mismatch</span>'
     )
-    w_min = _fmt_num(or_filter.get("w_atr_min"))
-    w_max = _fmt_num(or_filter.get("w_atr_max"))
     cost_tiles = [
         _metric_tile("Slippage ticks", _fmt_num(costs.get("slippage_ticks"))),
         _metric_tile("Commission / side", _fmt_num(costs.get("commission_per_contract_per_side"))),
         _metric_tile(f"Point value · {primary}", _fmt_num(point_value)),
-    ]
-    filter_tiles = [
-        _metric_tile("OR width / ATR", f"{w_min} – {w_max}", accent=True),
-        _metric_tile("Impulse body", _fmt_num(impulse.get("body_to_range_min")), accent=True),
-        _metric_tile("Touch offset", _fmt_num(pullback.get("touch_offset_w")), accent=True),
-        _metric_tile("Reward / risk", _fmt_num(targets.get("reward_risk")), accent=True),
     ]
     rows = [
         ("Min trades", _fmt_num(verdict_cfg.get("min_forward_trades_mnq"))),
@@ -783,6 +876,7 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
         ("Bootstrap seed", _fmt_num(verdict_cfg.get("bootstrap_seed"))),
         ("Bootstrap CI", _fmt_num(verdict_cfg.get("bootstrap_ci"))),
         ("History start", _fmt_num(data.get("history_start"))),
+        ("Reward / risk", _fmt_num(targets.get("reward_risk"))),
     ]
     return (
         f'<div class="orb-panel" style="margin-bottom:10px;">'
@@ -790,8 +884,7 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
         f"</div>"
         '<div class="orb-section-label">COSTS</div>'
         f"{_tile_grid(cost_tiles, 3)}"
-        '<div class="orb-section-label">FILTERS</div>'
-        f"{_tile_grid(filter_tiles, 4)}"
+        f"{_filters_panel(cfg)}"
         f"{_session_timeline(cfg.get('session') or {})}"
         f"{_compact_rows(rows)}"
     )
