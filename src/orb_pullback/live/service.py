@@ -30,7 +30,7 @@ from orb_pullback.live.state import (
     save_heartbeat,
     save_state,
 )
-from orb_pullback.report.artifacts import save_day_annotation
+from orb_pullback.report.artifacts import archive_voided_forward_sample, save_day_annotation
 from orb_pullback.report.journals import write_rejects, write_trades
 from orb_pullback.signals.engine import DayContext
 from orb_pullback.signals.types import Trade
@@ -87,20 +87,10 @@ def _record_unrecoverable(session_date: date, instrument: str, reason: str) -> N
 
 def _archive_forward_on_rules_mismatch() -> None:
     """Void the old forward sample. Does NOT auto-relock — operator must run lock_rules.py."""
-    cfg = load_config()
-    reports = Path(cfg["paths"]["reports_dir"])
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    for path in reports.glob("trades_*_forward.csv"):
-        if "_archived_" in path.name:
-            continue
-        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
-        path.rename(dest)
-        log.warning("archived forward sample %s -> %s (rules changed)", path.name, dest.name)
-    for path in reports.glob("rejects_*_forward.csv"):
-        if "_archived_" in path.name:
-            continue
-        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
-        path.rename(dest)
+    moved = archive_voided_forward_sample(stamp=stamp)
+    for dest in moved:
+        log.warning("archived forward artifact -> %s (rules changed)", dest)
 
     fl = forward_lock_path()
     if fl.exists():

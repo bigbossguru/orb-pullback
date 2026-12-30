@@ -76,19 +76,22 @@ docker compose run --rm dashboard python -m orb_pullback.report.verdict
 
 Все параметры: `config/config.yaml`. Календарь: `config/calendar_events.csv`.
 
-После изменения конфига или календаря пересобери lock и перезапусти стек:
+После изменения конфига или календаря:
 
 ```bash
-# lock + tag + restart (config bind-mounted)
+# lock + tag + restart + history backtest (обновляет History / Review)
 ./scripts/apply_config.sh
 
 # то же + commit + push + тесты
 ./scripts/apply_config.sh --commit --push --test
 
+# без бэктеста (только lock + restart)
+./scripts/apply_config.sh --no-backtest
+
 # полная пересборка образов
 ./scripts/apply_config.sh --rebuild
 ```
 
-Флаги: `--commit`, `--push`, `--test`, `--rebuild`, `--help`.
+Флаги: `--commit`, `--push`, `--test`, `--rebuild`, `--no-backtest`, `--help`.
 
 Смена hash обнуляет forward-выборку (§9.2). Digests на вкладке Params должны совпасть с `state/rules_lock.json`.

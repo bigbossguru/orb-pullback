@@ -21,6 +21,54 @@ def annotations_dir(instrument: str, sample: str) -> Path:
     return reports_dir() / "annotations" / instrument / sample
 
 
+def archive_voided_forward_sample(*, stamp: str | None = None) -> list[str]:
+    """§9.2: archive forward journals + day annotations after a rules/config change.
+
+    Returns paths that were renamed/moved. Does not touch history sample.
+    """
+    from datetime import datetime, timezone
+    import shutil
+
+    reports = reports_dir()
+    stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    moved: list[str] = []
+
+    for pattern in ("trades_*_forward.csv", "rejects_*_forward.csv"):
+        for path in reports.glob(pattern):
+            if "_archived_" in path.name:
+                continue
+            dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
+            path.rename(dest)
+            moved.append(str(dest))
+
+    for path in reports.glob("funnel_*_forward.json"):
+        if "_archived_" in path.name:
+            continue
+        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
+        path.rename(dest)
+        moved.append(str(dest))
+
+    for path in reports.glob("summary_*_forward.json"):
+        if "_archived_" in path.name:
+            continue
+        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
+        path.rename(dest)
+        moved.append(str(dest))
+
+    ann_root = reports / "annotations"
+    if ann_root.is_dir():
+        for fwd in ann_root.glob("*/forward"):
+            if not fwd.is_dir():
+                continue
+            dest = fwd.with_name(f"forward_archived_{stamp}")
+            if dest.exists():
+                shutil.rmtree(dest)
+            fwd.rename(dest)
+            moved.append(str(dest))
+
+    return moved
+
+
 def save_day_annotation(day: DayRunResult) -> Path:
     folder = annotations_dir(day.instrument, day.sample)
     folder.mkdir(parents=True, exist_ok=True)
