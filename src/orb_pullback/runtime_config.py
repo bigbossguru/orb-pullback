@@ -17,15 +17,17 @@ import yaml
 from orb_pullback.atomic_io import atomic_write_bytes, atomic_write_json, atomic_write_text
 from orb_pullback.config import (
     DEFAULT_CONFIG_PATH,
+    _digest,
     config_hash,
     explore_job_path,
     load_config,
     locked_config_path,
+    pin_overlay_roots,
     rules_lock_fields,
     runtime_config_path,
     state_dir,
 )
-from orb_pullback.report.artifacts import archive_voided_forward_sample
+from orb_pullback.report.artifacts import EXPLORE_SAMPLE, archive_voided_forward_sample
 
 
 STRATEGY_SECTIONS = (
@@ -87,9 +89,30 @@ def ensure_runtime_config() -> dict[str, Any]:
     path = runtime_config_path()
     if path.exists():
         return sanitize_config(load_config(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_bytes(path, DEFAULT_CONFIG_PATH.read_bytes())
+    reset_runtime_to_factory()
     return load_config(path)
+
+
+def reset_runtime_to_factory() -> None:
+    """Drop the Explore draft so it can't be locked later by accident."""
+    atomic_write_bytes(runtime_config_path(), DEFAULT_CONFIG_PATH.read_bytes())
+
+
+def draft_digest(cfg: dict[str, Any]) -> str:
+    """The config_hash `cfg` will have once locked."""
+    return _digest(pin_overlay_roots(sanitize_config(cfg)))
+
+
+def config_diff(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> list[tuple[str, Any, Any]]:
+    """Changed leaves as (dotted.key, old, new)."""
+    out: list[tuple[str, Any, Any]] = []
+    for key in sorted(set(old) | set(new), key=str):
+        a, b = old.get(key), new.get(key)
+        if isinstance(a, dict) and isinstance(b, dict):
+            out.extend(config_diff(a, b, f"{prefix}{key}."))
+        elif a != b:
+            out.append((f"{prefix}{key}", a, b))
+    return out
 
 
 def save_runtime_config(cfg: dict[str, Any]) -> Path:
@@ -159,7 +182,7 @@ def run_explore_backtest() -> dict[str, Any]:
             env=env,
             cwd=str(Path(__file__).resolve().parents[2]),
         )
-        # History verdict only — never rewrite official forward reports.
+        # Explore verdict only — never rewrite official history/forward reports.
         subprocess.run(
             [
                 sys.executable,
@@ -167,22 +190,28 @@ def run_explore_backtest() -> dict[str, Any]:
                 "from orb_pullback.report.verdict import write_section9_report; "
                 "from orb_pullback.config import load_config; "
                 "cfg=load_config(source='runtime'); "
-                "[write_section9_report(i,'history') for i in cfg['instruments']]",
+                f"[write_section9_report(i,'{EXPLORE_SAMPLE}') for i in cfg['instruments']]",
             ],
             check=False,
             env=env,
             cwd=str(Path(__file__).resolve().parents[2]),
         )
         digest = config_hash(source="runtime")
-        write_explore_job(status="done", message="history refreshed", explore_hash=digest)
+        write_explore_job(status="done", message="explore reports written", explore_hash=digest)
         return {"ok": True, "explore_hash": digest}
     except Exception as exc:
         write_explore_job(status="error", message=str(exc), traceback=traceback.format_exc())
         return {"ok": False, "error": str(exc)}
 
 
-def lock_runtime_and_void_forward() -> dict[str, Any]:
-    """Archive forward first, then promote runtime → locked, then write rules_lock last."""
+def lock_runtime_and_void_forward(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """
+    Archive forward first, then promote runtime → locked, then write rules_lock last.
+
+    `cfg` (the current form values) is saved as the draft before anything is locked.
+    """
+    if cfg is not None:
+        save_runtime_config(cfg)
     runtime = sanitize_config(ensure_runtime_config())
     validate_strategy(runtime)
 

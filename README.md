@@ -31,8 +31,8 @@ docker compose up -d
 Экспорт lock/review pack на хост (для git): `make volumes-sync`.
 
 Вкладка **Params**: draft в `state/runtime_config.yaml` (volume).  
-**Explore / Recalc history** — пересчёт History без смены lock.  
-**Lock & reset forward** — фиксация draft + void forward. Live всегда на locked.
+**Explore on history data** — прогон draft на истории в отдельные отчёты `*_history_explore`; официальная History и lock не меняются.  
+**Lock & reset forward** — фиксация значений с экрана (сначала показывается diff draft ↔ locked) + void forward. Live всегда на locked.
 
 ## Тесты
 
@@ -63,10 +63,13 @@ docker compose run --rm dashboard python -m orb_pullback.backtest
 После приёмки прототипа (одноразово):
 
 ```bash
-docker compose run --rm dashboard python scripts/lock_rules.py
+docker compose run --rm dashboard python scripts/lock_rules.py --from-factory
 ```
 
-Создаёт `state/rules_lock.json` и git-тег `rules-lock-<config_hash>`. Дальше — только forward.
+Создаёт `state/rules_lock.json` и печатает команду для git-тега `rules-lock-<config_hash>`. Дальше — только forward.
+
+- `--from-factory` — `config.yaml` из образа → `state/locked_config.yaml`; Explore draft сбрасывается.
+- без флага (или `--keep-ui-lock`) — переписать `rules_lock.json` для уже имеющегося `locked_config.yaml` (если его нет — берётся из образа).
 
 ## Paper / forward
 
@@ -90,6 +93,8 @@ docker compose run --rm dashboard python -m orb_pullback.report.verdict
 
 Все параметры: `config/config.yaml`. Календарь: `config/calendar_events.csv`.
 
+**После изменения конфига нужен relock.** Одного rebuild недостаточно: `state/locked_config.yaml` (volume) имеет приоритет над `config.yaml` из образа, поэтому Live/Forward продолжат работать по старым правилам, пока не выполнен `lock_rules.py --from-factory` (это делает `apply_config.sh`).
+
 После изменения конфига или календаря:
 
 ```bash
@@ -106,6 +111,6 @@ make apply
 ./scripts/apply_config.sh --no-backtest
 ```
 
-Флаги скрипта: `--commit`, `--push`, `--test`, `--no-backtest`, `--help` (rebuild всегда).
+Флаги скрипта: `--commit`, `--push`, `--test`, `--no-backtest`, `--help` (rebuild всегда). `--commit`/`--push` отказываются работать, если в `src/`, `tests/`, `scripts/` есть unstaged или untracked файлы.
 
 Смена hash обнуляет forward-выборку (§9.2). Так же действует изменение или удаление строк календаря с датой не позже даты lock; добавление будущих дат выборку не обнуляет. Digests на вкладке Params должны совпасть с `state/rules_lock.json`.

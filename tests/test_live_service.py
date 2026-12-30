@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -14,9 +16,10 @@ import pytest
 import yaml
 
 from orb_pullback.config import load_config, project_root
-from orb_pullback.day_runner import run_day
+from orb_pullback.data.store import save_session
+from orb_pullback.day_runner import DayRunResult, run_day
 from orb_pullback.live import service
-from orb_pullback.live.state import LiveState
+from orb_pullback.live.state import LiveState, forward_lock_path, lock_forward_day
 from orb_pullback.signals.engine import DayContext
 from orb_pullback.signals.types import Trade
 from tests.conftest import full_flat_session, make_session
@@ -165,11 +168,18 @@ def _fresh_state() -> LiveState:
     return LiveState(instrument="MNQ", session_date=DAY.isoformat(), last_candle_topup=DAY.isoformat())
 
 
+def _poll3(poll, state: LiveState, now: datetime, bars: pd.DataFrame) -> LiveState:
+    """Three polls at the same instant — what it takes to confirm a stale feed."""
+    for _ in range(3):
+        state = poll(state, now, bars)
+    return state
+
+
 def test_outage_latch_keeps_open_position(poll) -> None:
     state = poll(_fresh_state(), _at(10, 36), _day_bars((10, 25)))
     assert state.phase == "position"
 
-    state = poll(state, _at(11, 0), _day_bars((10, 25)))  # feed frozen
+    state = _poll3(poll, state, _at(11, 0), _day_bars((10, 25)))  # feed frozen
     assert state.outage_latch
     assert state.outage_latch_since == _at(11, 0).isoformat()
     assert state.phase == "position" and state.position is not None
@@ -179,7 +189,7 @@ def test_outage_latch_blocks_signal_delivered_after_it(poll) -> None:
     state = poll(_fresh_state(), _at(10, 20), _day_bars((10, 10)))
     assert state.last_closed_5m == _at(10, 5).isoformat()
 
-    state = poll(state, _at(10, 40), _day_bars((10, 10)))
+    state = _poll3(poll, state, _at(10, 40), _day_bars((10, 10)))
     assert state.outage_latch
 
     state = poll(state, _at(10, 45), _day_bars((10, 35)))
@@ -191,7 +201,7 @@ def test_outage_latch_keeps_working_order(poll) -> None:
     state = poll(_fresh_state(), _at(10, 26), _day_bars((10, 15)))  # closed through 10:10
     assert state.phase == "order"
 
-    state = poll(state, _at(10, 45), _day_bars((10, 15)))
+    state = _poll3(poll, state, _at(10, 45), _day_bars((10, 15)))
     assert state.outage_latch
     assert state.phase == "order" and state.order is not None
 
@@ -203,9 +213,44 @@ def test_no_latch_at_open_while_waiting_for_delayed_bars(poll) -> None:
         assert not state.outage_latch
         assert state.data_status == "waiting_bars"
 
-    state = poll(_fresh_state(), _at(9, 51), empty)
+    state = _poll3(poll, _fresh_state(), _at(9, 51), empty)
     assert state.outage_latch
     assert state.data_status == "stale"
+
+
+def test_outage_latch_needs_three_consecutive_stale_polls(poll) -> None:
+    frozen = _day_bars((10, 10))
+    state = poll(_fresh_state(), _at(10, 20), frozen)
+    for _ in range(2):
+        state = poll(state, _at(10, 40), frozen)
+        assert state.data_status == "stale" and not state.outage_latch
+
+    state = poll(state, _at(10, 41), _day_bars((10, 30)))  # feed recovers
+    assert state.stale_poll_streak == 0
+
+    for _ in range(2):
+        state = poll(state, _at(11, 10), _day_bars((10, 30)))
+    assert not state.outage_latch
+    state = poll(state, _at(11, 10), _day_bars((10, 30)))
+    assert state.outage_latch
+
+
+def test_regressing_feed_is_not_used_for_decisions(poll, monkeypatch) -> None:
+    state = poll(_fresh_state(), _at(10, 36), _day_bars((10, 25)))
+    assert state.phase == "position"
+    position = state.position
+    monkeypatch.setattr(service, "run_day", lambda **k: pytest.fail("ran on regressing bars"))
+
+    for _ in range(2):
+        state = poll(state, _at(10, 37), _day_bars((10, 10)))
+        assert state.last_closed_5m == _at(10, 20).isoformat()
+        assert state.data_status == "fetch_error"
+        assert state.phase == "position" and state.position == position
+        assert not state.outage_latch
+
+    state = poll(state, _at(10, 37), _day_bars((10, 10)))
+    assert state.outage_latch
+    assert state.outage_entry_cutover == _at(10, 25).isoformat()
 
 
 def test_nominal_ten_minute_delay_does_not_latch(poll) -> None:
@@ -218,15 +263,32 @@ def test_nominal_ten_minute_delay_does_not_latch(poll) -> None:
 # --- G. catch-up order and journal sort ------------------------------------
 
 
-def test_catchup_recalcs_oldest_first(poll, monkeypatch) -> None:
+def _catchup_dates(poll, monkeypatch) -> list[date]:
     seen: list[date] = []
     monkeypatch.setattr(service, "is_day_locked", lambda d: False)
     monkeypatch.setattr(service, "persist_session_bars", lambda *a, **k: True)
     monkeypatch.setattr(service, "post_session_recalc", lambda i, d, s: seen.append(d))
 
     poll(_fresh_state(), _at(8, 0), _day_bars((9, 30)).iloc[0:0])
+    return seen
 
-    assert len(seen) > 5
+
+def test_catchup_recalcs_oldest_first(poll, monkeypatch) -> None:
+    seen = _catchup_dates(poll, monkeypatch)
+
+    assert seen == sorted(seen)
+    # No lock: the whole Yahoo 5m window, not just the last 30 days.
+    assert DAY - timedelta(days=60) <= seen[0] <= DAY - timedelta(days=55)
+
+
+@pytest.mark.parametrize("days_back", [7, 42, 98])
+def test_catchup_starts_at_lock_start(poll, monkeypatch, days_back: int) -> None:
+    lock_start = DAY - timedelta(days=days_back)  # a Tuesday
+    monkeypatch.setattr(service, "_rules_lock_start_date", lambda: lock_start)
+
+    seen = _catchup_dates(poll, monkeypatch)
+
+    assert seen[0] == lock_start
     assert seen == sorted(seen)
 
 
@@ -281,6 +343,132 @@ def test_recalc_with_open_position_does_not_lock(monkeypatch) -> None:
     service.post_session_recalc("MNQ", DAY, _fresh_state())
 
     assert locked == []
+
+
+# --- post-session recalc: transient vs deterministic blocks ------------------
+
+
+@pytest.fixture
+def recalc(monkeypatch):
+    """post_session_recalc with feed and lock stubbed; returns lock notes and run_day inputs."""
+    locked: list[str] = []
+    ran: list[dict] = []
+    monkeypatch.setattr(service, "is_day_locked", lambda d: False)
+    monkeypatch.setattr(service, "_rules_lock_ok", lambda: (True, ""))
+    monkeypatch.setattr(service, "_rules_lock_start_date", lambda: None)
+    monkeypatch.setattr(service, "save_day_annotation", lambda *a: None)
+    monkeypatch.setattr(service, "lock_forward_day", lambda d, note="": locked.append(note))
+
+    def _run_day(**kwargs):
+        ran.append(kwargs)
+        return run_day(**kwargs)
+
+    monkeypatch.setattr(service, "run_day", _run_day)
+
+    def _recalc(block: str = "", *, now: datetime = _at(16, 30), bars: pd.DataFrame | None = None):
+        day5 = full_flat_session(DAY) if bars is None else bars
+        ctx = _ctx(full_flat_session(DAY))
+        ctx.trade_allowed = not block
+        _clock(monkeypatch, now)
+        monkeypatch.setattr(service, "_refresh_today_bars", lambda i, d: (day5, pd.DataFrame()))
+        monkeypatch.setattr(service, "build_day_context", lambda *a, **k: (ctx, None, block))
+        service.post_session_recalc("MNQ", DAY, _fresh_state())
+        return locked, ran
+
+    return _recalc
+
+
+def _unrecoverable() -> str:
+    path = Path(service._official_config()["paths"]["reports_dir"]) / "unrecoverable_days.csv"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+@pytest.mark.parametrize(
+    "block", ["no_event_calendar", "eligible_sessions<20", "atr_unavailable", "volumes_unreliable"]
+)
+def test_recalc_does_not_lock_transient_block(recalc, block: str) -> None:
+    locked, ran = recalc(block)
+    assert locked == [] and ran == []
+
+
+def test_recalc_locks_calendar_exclusion(recalc) -> None:
+    locked, _ = recalc("FOMC")
+    assert len(locked) == 1
+
+
+def test_recalc_locks_unreliable_volumes_after_48h(recalc) -> None:
+    locked, _ = recalc("volumes_unreliable", now=_at(16, 30, d=DAY + timedelta(days=2)))
+    assert len(locked) == 1 and "excluded:volumes_unreliable" in locked[0]
+    assert f"{DAY.isoformat()},MNQ,volumes_unreliable" in _unrecoverable()
+
+
+@pytest.mark.parametrize(("days_later", "recorded"), [(0, False), (3, True)])
+def test_recalc_empty_reload_is_recorded_after_48h(recalc, days_later: int, recorded: bool) -> None:
+    empty = full_flat_session(DAY).iloc[0:0]
+    locked, _ = recalc(now=_at(16, 30, d=DAY + timedelta(days=days_later)), bars=empty)
+    assert locked == []
+    assert (DAY.isoformat() in _unrecoverable()) is recorded
+
+
+def test_recalc_uses_saved_1m_when_reload_is_empty(recalc) -> None:
+    save_session("MNQ", "1m", DAY, full_flat_session(DAY))
+    _, ran = recalc()
+    assert ran[0]["bars_1m"] is not None and len(ran[0]["bars_1m"]) == 78
+
+
+# --- configured day limits ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("max_trades", "stop_after_win", "phase"),
+    [(3, False, "order"), (2, False, "day_done"), (3, True, "day_done")],
+)
+def test_live_book_respects_configured_limits(monkeypatch, max_trades, stop_after_win, phase) -> None:
+    cfg = load_config()
+    cfg["limits"]["max_trades_per_day"] = max_trades
+    cfg["limits"]["stop_after_winning_day"] = stop_after_win
+    monkeypatch.setattr(service, "_official_config", lambda: cfg)
+    working = SimpleNamespace(side="long", signal_time=_at(11, 0), entry_stop=104.0, stop=100.0)
+    first = _trade(DAY)
+    second = replace(first, entry_time=_at(10, 40), exit_time=_at(10, 45))
+    day_run = DayRunResult(
+        date=DAY, instrument="MNQ", sample="live", trades=[first, second], working_order=working
+    )
+
+    state = _fresh_state()
+    service._update_live_from_day_run(state, day_run)
+
+    assert state.phase == phase
+
+
+# --- forward archive on rules mismatch ---------------------------------------
+
+
+def test_rules_mismatch_archives_forward_only_once(monkeypatch) -> None:
+    archives: list[str] = []
+    monkeypatch.setattr(
+        service, "archive_voided_forward_sample", lambda stamp: archives.append(stamp) or []
+    )
+    rules = service._rules_lock_path()
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text(json.dumps({"locked_at_utc": "2024-06-01T00:00:00+00:00"}), encoding="utf-8")
+
+    service._archive_forward_on_rules_mismatch()
+    service._archive_forward_on_rules_mismatch()
+    assert len(archives) == 1
+    data = json.loads(forward_lock_path().read_text(encoding="utf-8"))
+    assert data["reset_reason"] == "rules_changed"
+    assert data["last_archived_config_hash"] == service._official_hash()
+
+    # A forward day appended since then (config reverted for a while) must be voided again.
+    lock_forward_day(DAY, note="official_forward_recalc")
+    service._archive_forward_on_rules_mismatch()
+    assert len(archives) == 2
+
+    # So must the sample of a newer lock.
+    rules.write_text(json.dumps({"locked_at_utc": "2024-06-05T00:00:00+00:00"}), encoding="utf-8")
+    service._archive_forward_on_rules_mismatch()
+    assert len(archives) == 3
 
 
 # --- H. startup and healthcheck --------------------------------------------
@@ -349,3 +537,28 @@ def test_lock_day_is_not_frozen_before_session_ends(poll, monkeypatch) -> None:
 
     poll(_fresh_state(), _at(16, 30), _day_bars((15, 55)))
     assert calls[-1] == "lock" and "persist" in calls
+
+
+def test_recalc_writes_forward_summary_and_funnel_once_per_day(recalc) -> None:
+    bars = _day_bars((15, 55))
+    recalc(bars=bars)
+    recalc(bars=bars)  # retry of the same session must not double-count
+
+    reports = Path(service._official_config()["paths"]["reports_dir"])
+    summary = json.loads((reports / "summary_MNQ_forward.json").read_text(encoding="utf-8"))
+    funnel = json.loads((reports / "funnel_MNQ_forward.json").read_text(encoding="utf-8"))
+    assert summary["funnel"] == funnel["funnel"]
+    assert funnel["funnel"]["days"] == 1
+    assert funnel["funnel"]["days_after_filter"] == 1
+    assert funnel["funnel"]["trades"] == len(pd.read_csv(reports / "trades_MNQ_forward.csv")) >= 1
+    assert summary["config_hash"] == service._official_hash()
+    assert summary["excluded_days"] == []
+
+
+def test_forward_summary_lists_excluded_day(recalc) -> None:
+    recalc("FOMC")
+
+    reports = Path(service._official_config()["paths"]["reports_dir"])
+    summary = json.loads((reports / "summary_MNQ_forward.json").read_text(encoding="utf-8"))
+    assert summary["excluded_days"] == [{"date": DAY.isoformat(), "reason": "FOMC"}]
+    assert summary["funnel"]["days"] == 1

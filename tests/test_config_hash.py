@@ -78,3 +78,34 @@ def test_rules_lock_mismatch(tmp_path, monkeypatch) -> None:
 
 def test_lock_date_is_eastern() -> None:
     assert lock_date_et({"locked_at_utc": "2027-01-01T03:00:00+00:00"}) == date(2026, 12, 31)
+
+
+def test_locked_config_hash_tracks_effective_strategy_params(tmp_path, monkeypatch) -> None:
+    """§9.2: changing session/warmup/verdict/instruments must void the lock hash.
+
+    Volume overlays must not jailbreak paths, but strategy sections in the locked
+    snapshot (and factory when pinned) are part of the official rules.
+    """
+    monkeypatch.setenv("ORB_STATE_DIR", str(tmp_path))
+    locked = tmp_path / "locked_config.yaml"
+    base = load_config(source="factory")
+    locked.write_text(yaml.safe_dump(base), encoding="utf-8")
+
+    h0 = config_hash(source="locked")
+
+    # Mutate strategy sections that pin_overlay used to overwrite from factory.
+    mutated = yaml.safe_load(locked.read_text(encoding="utf-8"))
+    mutated["session"]["last_entry_bar_open"] = "12:00"
+    mutated["warmup"]["eligible_sessions"] = 99
+    mutated["verdict"]["min_expectancy_r"] = 9.9
+    mutated["instruments"]["MNQ"]["point_value"] = 99.0
+    locked.write_text(yaml.safe_dump(mutated), encoding="utf-8")
+
+    assert config_hash(source="locked") != h0
+    loaded = load_config(source="locked")
+    assert loaded["session"]["last_entry_bar_open"] == "12:00"
+    assert loaded["warmup"]["eligible_sessions"] == 99
+    assert loaded["verdict"]["min_expectancy_r"] == 9.9
+    assert loaded["instruments"]["MNQ"]["point_value"] == 99.0
+    # Paths still come from factory (jailbreak guard).
+    assert loaded["paths"] == base["paths"]

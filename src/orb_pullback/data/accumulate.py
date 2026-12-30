@@ -6,11 +6,13 @@ import logging
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
+import pandas as pd
+
 from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
 from orb_pullback.data.loader import fetch_instrument_bars
 from orb_pullback.data.roll import detect_roll_for_session
-from orb_pullback.data.session import ET, align_to_grid, filter_rth
+from orb_pullback.data.session import ET, align_to_grid, ensure_et_index, filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session, save_session
 
 log = logging.getLogger(__name__)
@@ -18,6 +20,28 @@ log = logging.getLogger(__name__)
 
 def _today_et() -> date:
     return datetime.now(tz=ET).date()
+
+
+def _save_merged(
+    instrument: str,
+    interval: str,
+    session_date: date,
+    bars: pd.DataFrame,
+    missing: list | None = None,
+) -> None:
+    """
+    Save the union of saved and fetched bars; fetched values win on overlap.
+
+    A partial Yahoo re-fetch must never shrink a session already on disk.
+    """
+    old = load_session(instrument, interval, session_date)
+    if old is not None and not old.empty:
+        bars = pd.concat(
+            [old.drop(columns="missing_flag", errors="ignore"), ensure_et_index(bars).dropna(subset=["close"])]
+        )
+        bars = bars[~bars.index.duplicated(keep="last")].sort_index()
+        missing = [ts for ts in missing or [] if ts not in bars.index]
+    save_session(instrument, interval, session_date, bars, missing)
 
 
 def persist_session_bars(instrument: str, session_date: date, *, overwrite: bool = False) -> bool:
@@ -37,12 +61,12 @@ def persist_session_bars(instrument: str, session_date: date, *, overwrite: bool
     if present.empty:
         return False
 
-    save_session(instrument, "5m", session_date, present, missing)
+    _save_merged(instrument, "5m", session_date, present, missing)
 
     df1 = fetch_instrument_bars(instrument, "1m", session_date, session_date)
     day1 = filter_rth(df1, session_date, bar_minutes=1)
     if not day1.empty:
-        save_session(instrument, "1m", session_date, day1, None)
+        _save_merged(instrument, "1m", session_date, day1)
 
     log.info(
         "saved %s %s (5m bars=%s missing=%s 1m=%s)",
@@ -101,7 +125,7 @@ def accumulate_available(
             cal.mark_missing_bars(d)
         if detect_roll_for_session(instrument, d, day5):
             cal.mark_roll_day(d)
-        save_session(instrument, "5m", d, present, missing)
+        _save_merged(instrument, "5m", d, present, missing)
         written.append(d)
 
     # 1m for recent window only
@@ -112,6 +136,6 @@ def accumulate_available(
             continue
         day1 = filter_rth(df1, d, bar_minutes=1)
         if not day1.empty:
-            save_session(instrument, "1m", d, day1, None)
+            _save_merged(instrument, "1m", d, day1)
 
     return written

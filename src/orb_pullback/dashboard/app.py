@@ -16,6 +16,8 @@ from orb_pullback import __version__
 from orb_pullback.config import config_hash, load_config, rules_lock_mismatch
 from orb_pullback.runtime_config import (
     apply_strategy_overrides,
+    config_diff,
+    draft_digest,
     ensure_runtime_config,
     lock_runtime_and_void_forward,
     read_explore_job,
@@ -44,7 +46,7 @@ from orb_pullback.data.session import filter_rth
 from orb_pullback.data.store import list_saved_dates, load_session
 from orb_pullback.indicators.or_levels import compute_or
 from orb_pullback.indicators.vwap import session_vwap
-from orb_pullback.report.artifacts import load_day_annotation
+from orb_pullback.report.artifacts import EXPLORE_SAMPLE, load_day_annotation
 from orb_pullback.report.metrics import compute_metrics, verdict
 from orb_pullback.report.verdict import load_forward_trades, load_trades_csv
 
@@ -258,19 +260,34 @@ def _chart_payload(
     }
 
 
+def _unrecoverable_days(instrument: str) -> None:
+    """Sessions the forward recalc could not reload from Yahoo."""
+    path = _reports() / "unrecoverable_days.csv"
+    if not path.exists():
+        return
+    days = pd.read_csv(path)
+    days = days[days["instrument"] == instrument]
+    if days.empty:
+        return
+    with st.expander(f"Невосстановимые дни ({len(days)})"):
+        _df(days)
+
+
 def _stats_block(sample: str, instrument: str) -> None:
     cfg = load_config()
     path = _reports() / f"trades_{instrument}_{sample}.csv"
     summary = _load_summary(instrument, sample)
     funnel = _load_funnel(instrument, sample)
 
-    sample_label = "История" if sample == "history" else "Forward"
+    sample_label = {"history": "История", "forward": "Forward"}.get(sample, "Explore")
     st.markdown(
         _section("Выборка", f"{sample_label} · {instrument}"),
         unsafe_allow_html=True,
     )
     if summary and summary.get("volume_halt"):
         st.error("VOLUME HALT — объёмы ненадёжны (§3.1). Эта выборка не для выводов.")
+    if sample == "forward":
+        _unrecoverable_days(instrument)
 
     if sample == "forward" and instrument == "MNQ":
         trades = load_forward_trades("MNQ")
@@ -397,7 +414,8 @@ def _day_view(instrument: str, sample: str, d: date) -> None:
         return
     or_levels = compute_or(bars, d)
     vwap = session_vwap(bars, d)
-    ann = load_day_annotation(instrument, sample, d) or load_day_annotation(instrument, "history", d) or {}
+    # Never borrow another sample's markers: history trades are not forward/live trades.
+    ann = load_day_annotation(instrument, sample, d) or {}
 
     markers: list[dict] = []
     for imp in ann.get("impulses", []):
@@ -1032,12 +1050,17 @@ def _params_tab(cfg: dict) -> None:
     limits = dict(runtime.get("limits") or {})
 
     st.markdown(
-        _section("Explore draft", "черновик только для History · не влияет на Live/Forward"),
+        _section("Explore draft", "черновик · не меняет History/Live/Forward"),
         unsafe_allow_html=True,
     )
     st.caption(tip("explore"))
+    flash = st.session_state.pop("params_flash", None)
+    if flash:
+        for kind, text in flash:
+            getattr(st, kind)(text)
 
-    with st.form("params_explore_form"):
+    # Not st.form: Lock below must see the values on screen, not the last submit.
+    with st.container(border=True):
         st.markdown("##### Черновик стратегии")
         c1, c2, c3 = st.columns(3)
         with c1:
@@ -1107,54 +1130,61 @@ def _params_tab(cfg: dict) -> None:
                 value=bool(limits.get("stop_after_winning_day", True)),
             )
 
-        save_only = st.form_submit_button("Save draft")
-        explore = st.form_submit_button("Explore / Recalc history", type="primary")
+        save_only = st.button("Save draft")
+        explore = st.button("Explore on history data", type="primary")
+
+    overrides = {
+        "or_filter": {
+            **or_f,
+            "enabled": or_enabled,
+            "require_volume_vs_avg": or_vol,
+            "w_atr_min": float(w_min),
+            "w_atr_max": float(w_max),
+        },
+        "impulse": {
+            **impulse,
+            "require_body_shape": body_on,
+            "require_volume": vol_on,
+            "require_vwap_slope": vwap_on,
+            "body_to_range_min": float(body),
+            "close_location_min": float(close_loc),
+            "volume_vs_avg_min": float(vol_mult),
+        },
+        "pullback": {
+            **pullback,
+            "require_touch": touch_on,
+            "require_close_vs_mid": mid_on,
+            "require_volume_less": pb_vol_on,
+            "require_max_stop": max_stop_on,
+            "touch_offset_w": float(touch_w),
+            "max_stop_distance_w": float(max_stop_w),
+        },
+        "targets": {**targets, "reward_risk": float(rr)},
+        "limits": {
+            **limits,
+            "max_trades_per_day": int(max_trades),
+            "stop_after_winning_day": bool(stop_win),
+        },
+    }
+    draft = apply_strategy_overrides(runtime, overrides)
 
     if save_only or explore:
-        overrides = {
-            "or_filter": {
-                **or_f,
-                "enabled": or_enabled,
-                "require_volume_vs_avg": or_vol,
-                "w_atr_min": float(w_min),
-                "w_atr_max": float(w_max),
-            },
-            "impulse": {
-                **impulse,
-                "require_body_shape": body_on,
-                "require_volume": vol_on,
-                "require_vwap_slope": vwap_on,
-                "body_to_range_min": float(body),
-                "close_location_min": float(close_loc),
-                "volume_vs_avg_min": float(vol_mult),
-            },
-            "pullback": {
-                **pullback,
-                "require_touch": touch_on,
-                "require_close_vs_mid": mid_on,
-                "require_volume_less": pb_vol_on,
-                "require_max_stop": max_stop_on,
-                "touch_offset_w": float(touch_w),
-                "max_stop_distance_w": float(max_stop_w),
-            },
-            "targets": {**targets, "reward_risk": float(rr)},
-            "limits": {
-                **limits,
-                "max_trades_per_day": int(max_trades),
-                "stop_after_winning_day": bool(stop_win),
-            },
-        }
-        draft = apply_strategy_overrides(runtime, overrides)
-        save_runtime_config(draft)
-        st.success("Draft saved to state/runtime_config.yaml")
-        if explore:
-            with st.spinner("Running history backtest (Explore)…"):
-                result = run_explore_backtest()
-            if result.get("ok"):
-                st.success(f"History refreshed · explore hash {result.get('explore_hash')}")
-                st.rerun()
-            else:
-                st.error(f"Explore failed: {result.get('error')}")
+        try:
+            save_runtime_config(draft)
+        except ValueError as exc:
+            st.error(f"Draft not saved: {exc}")
+        else:
+            notes = [("success", "Draft saved to state/runtime_config.yaml")]
+            if explore:
+                with st.spinner("Running history backtest (Explore)…"):
+                    result = run_explore_backtest()
+                if result.get("ok"):
+                    notes.append(("success", f"Explore results updated · hash {result.get('explore_hash')}"))
+                else:
+                    notes.append(("error", f"Explore failed: {result.get('error')}"))
+            # Rerun so widgets take the saved values as their new defaults.
+            st.session_state["params_flash"] = notes
+            st.rerun()
 
     job = read_explore_job()
     if job:
@@ -1162,6 +1192,7 @@ def _params_tab(cfg: dict) -> None:
             f"Last Explore job: {job.get('status')} — {job.get('message', '')} "
             f"({job.get('updated_at_utc', '')})"
         )
+    _explore_results(cfg)
 
     st.markdown("---")
     st.markdown(
@@ -1173,15 +1204,40 @@ def _params_tab(cfg: dict) -> None:
         "и <strong>архивирует forward</strong> (§9.2).</div>",
         unsafe_allow_html=True,
     )
+    changes = config_diff(load_config(source="locked"), draft)
+    if changes:
+        rows = "\n".join(f"- `{key}`: {old} → {new}" for key, old, new in changes)
+        st.warning(f"Draft ≠ locked · `{locked_h[:8]}` → `{draft_digest(draft)[:8]}`\n\n{rows}")
+    else:
+        st.caption(f"Draft = locked · {locked_h[:8]}")
     confirm = st.checkbox("Понимаю: это обнуляет forward-выборку")
     if st.button("Lock & reset forward", disabled=not confirm, type="primary"):
-        result = lock_runtime_and_void_forward()
+        try:
+            result = lock_runtime_and_void_forward(draft)
+        except ValueError as exc:
+            st.error(f"Not locked: {exc}")
+            return
         if result.get("ok"):
-            st.success(f"Locked {result.get('config_hash')} · forward archived")
-            st.info("Restart live container if it was mid-session: docker compose restart live")
+            st.session_state["params_flash"] = [
+                ("success", f"Locked {result.get('config_hash')} · forward archived"),
+                ("info", "Restart live container if it was mid-session: docker compose restart live"),
+            ]
             st.rerun()
         else:
             st.error(str(result))
+
+
+def _explore_results(cfg: dict) -> None:
+    """Explore artifacts only; official History stays on the Backtest tab."""
+    instruments = [i for i in cfg["instruments"] if _load_summary(i, EXPLORE_SAMPLE)]
+    if not instruments:
+        return
+    st.markdown(
+        _section("Explore results", "черновик · не официальная History"),
+        unsafe_allow_html=True,
+    )
+    instrument = st.radio("Инструмент", instruments, horizontal=True, key="inst_explore")
+    _stats_block(EXPLORE_SAMPLE, instrument)
 
 
 def _side_chip(kind: str, label: str) -> str:

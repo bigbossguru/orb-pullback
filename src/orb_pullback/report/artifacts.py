@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,15 @@ from orb_pullback.atomic_io import atomic_write_json, atomic_write_text
 from orb_pullback.config import config_hash, load_config
 from orb_pullback.day_runner import DayRunResult
 from orb_pullback.report.metrics import Metrics
+
+EXPLORE_SAMPLE = "history_explore"
+
+
+def history_sample() -> str:
+    """Sample name for backtest writes: draft-config runs never touch official `history`."""
+    explore = os.environ.get("ORB_EXPLORE_MODE", "").strip().lower() in {"1", "true", "yes"}
+    draft = os.environ.get("ORB_CONFIG_SOURCE", "").strip().lower() == "runtime"
+    return EXPLORE_SAMPLE if explore or draft else "history"
 
 
 def reports_dir() -> Path:
@@ -42,6 +52,8 @@ def archive_voided_forward_sample(*, stamp: str | None = None) -> list[str]:
         "report_*_forward.json",
         "live_recalc_diff_*",
         "volume_halt_*_forward*",
+        "verdict_freeze_*.json",
+        "unrecoverable_days.csv",
     ):
         for path in reports.glob(pattern):
             if "_archived_" in path.name:
@@ -62,6 +74,15 @@ def archive_voided_forward_sample(*, stamp: str | None = None) -> list[str]:
                 shutil.rmtree(dest)
             fwd.rename(dest)
             moved.append(str(dest))
+
+    # Reset forward day lock so catch-up can rebuild under the new rules.
+    from orb_pullback.config import state_dir
+
+    fl = state_dir() / "forward_lock.json"
+    if fl.exists():
+        dest = fl.with_name(f"forward_lock_archived_{stamp}.json")
+        fl.rename(dest)
+        moved.append(str(dest))
 
     return moved
 
@@ -126,6 +147,42 @@ def save_summary(
         },
     )
     return path
+
+
+def update_forward_summary(day: DayRunResult, *, block: str = "") -> None:
+    """
+    Keep summary/funnel JSON for the forward sample, one post-session day at a time.
+
+    Counts are stored per date, so a retried recalc replaces its day instead of adding.
+    """
+    path = reports_dir() / f"summary_{day.instrument}_forward.json"
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    days: dict[str, dict[str, Any]] = old.get("days", {})
+    days[day.date.isoformat()] = {
+        "days": 1,
+        "days_after_filter": int(day.day_filter_passed),
+        "impulses": len(day.impulses),
+        "signals": len(day.setups),
+        "orders": len(day.setups),
+        "trades": len(day.trades),
+        "excluded": block,
+    }
+    keys = ("days", "days_after_filter", "impulses", "signals", "orders", "trades")
+    funnel = {k: sum(row[k] for row in days.values()) for k in keys}
+    atomic_write_json(
+        path,
+        {
+            "instrument": day.instrument,
+            "sample": "forward",
+            "config_hash": config_hash(source="locked"),
+            "funnel": funnel,
+            "excluded_days": [
+                {"date": d, "reason": row["excluded"]} for d, row in sorted(days.items()) if row["excluded"]
+            ],
+            "days": days,
+        },
+    )
+    save_funnel(day.instrument, "forward", funnel)
 
 
 def build_review_pack(limit: int = 10) -> Path:

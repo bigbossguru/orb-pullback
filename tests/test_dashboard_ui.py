@@ -570,3 +570,135 @@ def test_review_lives_under_backtest_expander():
     main_src = inspect.getsource(main)
     assert "tab_review" not in main_src
     assert "_backtest_tab" in main_src
+
+
+def _capture_day_view(monkeypatch, sample: str) -> list[dict]:
+    """Markers _day_view draws when only the history sample has trades for the day."""
+    from orb_pullback.dashboard import app
+    from orb_pullback.report.artifacts import annotations_dir
+    from tests.conftest import full_flat_session
+
+    day = date(2024, 6, 11)
+    folder = annotations_dir("MNQ", "history")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{day.isoformat()}.json").write_text(
+        json.dumps(
+            {
+                "trades": [
+                    {
+                        "side": "long",
+                        "entry_time": "2024-06-11T10:15:00-04:00",
+                        "exit_time": "2024-06-11T10:30:00-04:00",
+                        "exit_reason": "take",
+                        "stop": 19990.0,
+                        "take": 20020.0,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    charts: list = []
+    monkeypatch.setattr(app, "load_session", lambda *a: full_flat_session(day))
+    monkeypatch.setattr(app, "lightweight_charts_v5_component", lambda **k: charts.extend(k["charts"]))
+    app._day_view("MNQ", sample, day)
+    return charts[0]["series"][0]["markers"]
+
+
+def test_forward_and_live_charts_do_not_borrow_history_trades(monkeypatch):
+    assert _capture_day_view(monkeypatch, "forward") == []
+    assert _capture_day_view(monkeypatch, "live") == []
+    assert [m["text"] for m in _capture_day_view(monkeypatch, "history")] == ["IN", "take"]
+
+
+def _params_script():
+    from orb_pullback.config import load_config
+    from orb_pullback.dashboard.app import _params_tab
+
+    _params_tab(load_config(source="locked"))
+
+
+def _app_test(script, *args):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(script, args=args, default_timeout=30)
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def _by_label(elements, label: str):
+    return next(e for e in elements if e.label == label)
+
+
+def test_lock_button_locks_unsaved_form_values_and_shows_diff():
+    from orb_pullback.config import load_config
+
+    at = _app_test(_params_script)
+    _by_label(at.number_input, "reward_risk").set_value(3.0).run()
+    diff = " ".join(str(w.value) for w in at.warning)
+    assert "targets.reward_risk" in diff and "3.0" in diff
+
+    _by_label(at.checkbox, "Понимаю: это обнуляет forward-выборку").check().run()
+    _by_label(at.button, "Lock & reset forward").click().run()
+
+    assert not at.exception, at.exception
+    assert load_config(source="locked")["targets"]["reward_risk"] == 3.0
+    assert load_config(source="runtime")["targets"]["reward_risk"] == 3.0
+
+
+def test_lock_button_reports_invalid_form_values():
+    from orb_pullback.config import locked_config_path
+
+    at = _app_test(_params_script)
+    _by_label(at.number_input, "w_atr_min").set_value(0.9).run()
+    _by_label(at.checkbox, "Понимаю: это обнуляет forward-выборку").check().run()
+    _by_label(at.button, "Lock & reset forward").click().run()
+
+    assert not at.exception, at.exception
+    assert "w_atr_min" in " ".join(str(e.value) for e in at.error)
+    assert not locked_config_path().exists()
+
+
+def test_params_tab_shows_explore_results_separately():
+    from orb_pullback.report.artifacts import save_summary
+    from orb_pullback.report.metrics import compute_metrics
+
+    at = _app_test(_params_script)
+    assert not [m for m in at.markdown if "Explore results" in m.value]
+
+    save_summary(
+        instrument="MNQ",
+        sample="history_explore",
+        metrics=compute_metrics([], samples=10, seed=1),
+        funnel={"days": 3},
+        frequency_note="",
+        excluded_days=[],
+        account_skip_rate=0.0,
+        verdict_text="",
+    )
+    at = _app_test(_params_script)
+    assert [m for m in at.markdown if "Explore results" in m.value]
+
+
+def _stats_script(sample):
+    from orb_pullback.dashboard.app import _stats_block
+
+    _stats_block(sample, "MNQ")
+
+
+def test_forward_view_surfaces_unrecoverable_days():
+    from orb_pullback.report.artifacts import reports_dir
+
+    reports_dir().mkdir(exist_ok=True)
+    (reports_dir() / "unrecoverable_days.csv").write_text(
+        "date,instrument,reason\n2024-06-11,MNQ,empty_reload\n2024-06-12,MES,empty_reload\n",
+        encoding="utf-8",
+    )
+
+    at = _app_test(_stats_script, "forward")
+    assert [e.label for e in at.expander if "Невосстановимые дни (1)" in e.label]
+    assert list(at.dataframe[0].value["date"]) == ["2024-06-11"]
+
+    at = _app_test(_stats_script, "history")
+    assert not [e for e in at.expander if "Невосстановимые" in e.label]

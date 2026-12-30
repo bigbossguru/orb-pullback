@@ -89,16 +89,26 @@ def resolve_config_path(source: ConfigSource | None = None) -> Path:
 
 
 def pin_overlay_roots(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Force paths/data/instruments from factory so volume YAML cannot jailbreak writes."""
+    """
+    Keep volume YAML from redirecting writes (paths + data dirs).
+
+    Strategy sections (session, warmup, verdict, instruments, limits, …) come from
+    the overlay so locked/runtime snapshots match what engines actually run (§9.2).
+    """
     import copy
 
     factory = _load_yaml(DEFAULT_CONFIG_PATH)
     out = copy.deepcopy(cfg)
-    for key in ("paths", "data", "instruments", "session", "warmup", "live", "verdict"):
-        if key in factory:
-            out[key] = copy.deepcopy(factory[key])
-    if "primary_instrument" in factory:
-        out["primary_instrument"] = factory["primary_instrument"]
+    if "paths" in factory:
+        out["paths"] = copy.deepcopy(factory["paths"])
+    # Pin only filesystem roots under data; keep history_start and other rules.
+    f_data = factory.get("data") or {}
+    o_data = dict(out.get("data") or {})
+    for key in ("candles_dir", "cache_dir", "yfinance_cache_dir", "calendar_csv"):
+        if key in f_data:
+            o_data[key] = copy.deepcopy(f_data[key])
+    if o_data:
+        out["data"] = o_data
     return out
 
 
@@ -150,14 +160,17 @@ def config_hash(
     source: ConfigSource | None = None,
 ) -> str:
     """
-    Stable content hash of the config yaml for rule lock (§9.2).
+    Stable content hash of the config used by engines (§9.2).
 
     Hashes the parsed mapping with sorted keys, so line endings, comments, key
-    order and safe_dump round-trips don't change it. The calendar is locked
-    separately, see calendar_hash().
+    order and safe_dump round-trips don't change it. When `source` is used (no
+    explicit path), hashes the *effective* load_config() result — including
+    path pins — so factory changes that affect live/forward void the lock.
+    The calendar is locked separately, see calendar_hash().
     """
-    config_path = Path(path) if path is not None else resolve_config_path(source)
-    return _digest(_load_yaml(config_path))
+    if path is not None:
+        return _digest(_load_yaml(Path(path)))
+    return _digest(load_config(source=source))
 
 
 def _digest(data: Any) -> str:

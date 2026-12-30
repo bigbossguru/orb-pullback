@@ -9,6 +9,7 @@ import pandas as pd
 
 from orb_pullback.atomic_io import atomic_write_json, atomic_write_text
 from orb_pullback.config import config_hash, load_config
+from orb_pullback.report.artifacts import history_sample
 from orb_pullback.report.metrics import Metrics, compute_metrics, verdict
 from orb_pullback.signals.types import Trade
 
@@ -42,13 +43,40 @@ def load_trades_csv(path: Path) -> list[Trade]:
     return trades
 
 
+def _verdict_freeze_path(instrument: str = "MNQ") -> Path:
+    cfg = load_config()
+    return Path(cfg["paths"]["reports_dir"]) / f"verdict_freeze_{instrument}.json"
+
+
 def load_forward_trades(instrument: str = "MNQ") -> list[Trade]:
+    """
+    Official forward trades for §9.
+
+    Once n reaches the verdict threshold, freeze the entry_time set so a later
+    catch-up of an older day cannot change which trades are the first 200 (§9.5).
+    """
     cfg = load_config()
     path = Path(cfg["paths"]["reports_dir"]) / f"trades_{instrument}_forward.csv"
     trades = load_trades_csv(path)
     need = int(cfg["verdict"]["min_forward_trades_mnq"])
-    # One-shot: only the first 200 forward trades ever count
-    return trades[:need]
+    freeze = _verdict_freeze_path(instrument)
+    if freeze.exists():
+        keys = set(json.loads(freeze.read_text(encoding="utf-8")).get("entry_times", []))
+        frozen = [t for t in trades if t.entry_time.isoformat() in keys]
+        frozen.sort(key=lambda t: t.entry_time)
+        return frozen[:need]
+    selected = trades[:need]
+    if len(trades) >= need:
+        atomic_write_json(
+            freeze,
+            {
+                "instrument": instrument,
+                "n": need,
+                "entry_times": [t.entry_time.isoformat() for t in selected],
+                "config_hash": config_hash(source="locked"),
+            },
+        )
+    return selected
 
 
 def metrics_by_side(trades: list[Trade], samples: int, seed: int) -> dict[str, Metrics]:
@@ -121,11 +149,9 @@ def write_section9_report(instrument: str = "MNQ", sample: str = "forward") -> P
 
 
 def main() -> None:
-    import os
-
     cfg = load_config()
-    explore = os.environ.get("ORB_EXPLORE_MODE", "").strip() in {"1", "true", "yes"}
-    samples = ("history",) if explore else ("history", "forward")
+    history = history_sample()
+    samples = (history,) if history != "history" else ("history", "forward")
     for sample in samples:
         for inst in cfg["instruments"]:
             if sample == "forward" and inst != "MNQ":

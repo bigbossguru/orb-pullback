@@ -36,6 +36,8 @@ class LiveState:
     # When the latch first fired, and the signal time from which entries are refused.
     outage_latch_since: str | None = None
     outage_entry_cutover: str | None = None
+    # Consecutive stale polls; the latch needs several so one bad response doesn't fire it.
+    stale_poll_streak: int = 0
     marked_for_review: list[str] = field(default_factory=list)
     live_vs_recalc_diffs: list[dict[str, Any]] = field(default_factory=list)
     last_candle_topup: str | None = None

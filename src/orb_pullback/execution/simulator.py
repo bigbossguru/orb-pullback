@@ -364,7 +364,7 @@ def simulate_setup(
                     pnl_dollars=0.0,
                     r_multiple=0.0,
                     event_source=event_source,
-                    marked="NO_FLATTEN_BAR",
+                    marked="",  # still open — NO_FLATTEN_BAR is only for forced early exit
                     setup=setup,
                 ),
                 position_open=True,

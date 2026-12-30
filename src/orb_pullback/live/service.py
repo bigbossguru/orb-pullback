@@ -19,7 +19,7 @@ from orb_pullback.config import config_hash, load_config, lock_time_et, rules_lo
 from orb_pullback.data.accumulate import accumulate_available, persist_session_bars
 from orb_pullback.data.loader import fetch_instrument_bars
 from orb_pullback.data.session import ET, align_to_grid, filter_rth
-from orb_pullback.data.store import list_saved_dates, save_session
+from orb_pullback.data.store import list_saved_dates, load_session, save_session
 from orb_pullback.day_runner import run_day
 from orb_pullback.live.context_builder import build_day_context, eligible_trade_session_count
 from orb_pullback.live.guards import (
@@ -36,10 +36,20 @@ from orb_pullback.live.state import (
     save_heartbeat,
     save_state,
 )
-from orb_pullback.report.artifacts import archive_voided_forward_sample, save_day_annotation
+from orb_pullback.report.artifacts import (
+    archive_voided_forward_sample,
+    save_day_annotation,
+    update_forward_summary,
+)
 from orb_pullback.report.journals import write_rejects, write_trades
 from orb_pullback.signals.engine import DayContext
 from orb_pullback.signals.types import Trade
+
+# Recalc blocks that a later poll can clear; besides these, "eligible_sessions<N".
+_TRANSIENT_BLOCKS = ("no_event_calendar", "atr_unavailable", "volumes_unreliable")
+# How long post-session data may stay bad before the day is recorded as unrecoverable.
+_RETRY_HOURS = 48
+_STALE_POLLS_TO_LATCH = 3
 
 
 def _official_config():
@@ -97,20 +107,24 @@ def _record_unrecoverable(session_date: date, instrument: str, reason: str) -> N
 
 def _archive_forward_on_rules_mismatch() -> None:
     """Void the old forward sample. Does NOT auto-relock — operator must run lock_rules.py."""
+    fl = forward_lock_path()
+    old = json.loads(fl.read_text(encoding="utf-8")) if fl.exists() else {}
+    # Once per mismatch: same config and lock, and no forward day appended since.
+    marker = {"last_archived_config_hash": _official_hash(), "last_archived_lock": _current_lock_gen()}
+    appended = any(n.startswith("official_forward_recalc") for n in old.get("notes", {}).values())
+    if not appended and old.get("reset_reason") == "rules_changed" and marker.items() <= old.items():
+        return
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     moved = archive_voided_forward_sample(stamp=stamp)
     for dest in moved:
         log.warning("archived forward artifact -> %s (rules changed)", dest)
 
-    fl = forward_lock_path()
-    if fl.exists():
-        old = json.loads(fl.read_text(encoding="utf-8"))
-        archived = fl.with_name(f"forward_lock_archived_{stamp}.json")
-        atomic_write_json(archived, old)
-        atomic_write_json(
-            fl,
-            {"locked_days": [], "notes": {}, "reset_reason": "rules_changed", "reset_at": stamp},
-        )
+    # archive_voided may have renamed forward_lock.json; rewrite a fresh empty lock.
+    atomic_write_json(
+        fl,
+        {"locked_days": [], "notes": {}, "reset_reason": "rules_changed", "reset_at": stamp, **marker},
+    )
     log.error(
         "rules/config hash mismatch — forward sample archived. "
         "Run: python scripts/lock_rules.py  then restart live."
@@ -244,7 +258,10 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
         log.warning("post-session fetch failed %s: %s — will retry next poll", session_date, exc)
         return
 
+    age_hours = (_now_et() - datetime.combine(session_date, dtime(16, 20), tzinfo=ET)).total_seconds() / 3600.0
     if day5.empty:
+        if age_hours >= _RETRY_HOURS:
+            _record_unrecoverable(session_date, instrument, "empty_5m_reload")
         log.warning("empty 5m reload for %s — defer lock", session_date)
         return
 
@@ -253,8 +270,7 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
     expected = int(cfg["session"]["bars_per_session"])
     # Defer while Yahoo may still deliver the tail — never lock a short grid.
     if len(present) < expected:
-        age_hours = (_now_et() - datetime.combine(session_date, dtime(16, 20), tzinfo=ET)).total_seconds() / 3600.0
-        if age_hours < 48:
+        if age_hours < _RETRY_HOURS:
             log.warning(
                 "incomplete session %s bars=%s/%s missing=%s — defer lock",
                 session_date,
@@ -267,13 +283,35 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
         _record_unrecoverable(session_date, instrument, f"incomplete_grid_{len(present)}_of_{expected}")
         log.warning("locking incomplete %s after retries as gap session", session_date)
 
-    save_session(instrument, "5m", session_date, present, missing)
+    # Merge with disk so a short Yahoo reload cannot shrink a saved session.
+    from orb_pullback.data.accumulate import _save_merged
+
+    _save_merged(instrument, "5m", session_date, present, missing)
+    present = load_session(instrument, "5m", session_date)
+    if present is None or present.empty:
+        log.warning("merge left empty 5m for %s — defer lock", session_date)
+        return
+    present = present.dropna(subset=["close"])
     if not day1.empty:
-        save_session(instrument, "1m", session_date, day1, None)
+        _save_merged(instrument, "1m", session_date, day1)
+        day1 = load_session(instrument, "1m", session_date) or day1
+    else:
+        # Yahoo's 1m window is shorter than the catch-up range; use the saved copy.
+        saved_1m = load_session(instrument, "1m", session_date)
+        if saved_1m is not None:
+            day1 = saved_1m
 
     ctx, _, block = build_day_context(
         instrument, session_date, present, day1 if not day1.empty else None, complete_session=True
     )
+    # Never lock on a transient failure; calendar exclusions are final and lock below.
+    note = "official_forward_recalc"
+    if block == "volumes_unreliable" and age_hours >= _RETRY_HOURS:
+        _record_unrecoverable(session_date, instrument, block)
+        note = f"{note}:excluded:{block}"
+    elif block in _TRANSIENT_BLOCKS or block.startswith("eligible_sessions"):
+        log.warning("recalc %s blocked:%s — defer lock", session_date, block)
+        return
     day_run = run_day(
         instrument=instrument,
         session_date=session_date,
@@ -328,9 +366,17 @@ def post_session_recalc(instrument: str, session_date: date, live_snapshot: Live
 
     rej_path = Path(cfg["paths"]["reports_dir"]) / f"rejects_{instrument}_forward.csv"
     write_rejects(rej_path, day_run.rejects, instrument, append=True)
+    update_forward_summary(day_run, block=block)
 
-    lock_forward_day(session_date, note="official_forward_recalc")
+    lock_forward_day(session_date, note=note)
     log.info("locked forward day %s trades=%s", session_date, len(day_run.trades))
+
+
+def _day_done(state: LiveState, cfg: dict) -> bool:
+    limits = cfg["limits"]
+    return state.trades_count >= int(limits["max_trades_per_day"]) or (
+        state.won_today and bool(limits["stop_after_winning_day"])
+    )
 
 
 def _update_live_from_day_run(state: LiveState, day_run) -> None:
@@ -388,7 +434,7 @@ def _update_live_from_day_run(state: LiveState, day_run) -> None:
 
     working = day_run.working_order
     state.position = None
-    if working is not None and not (state.won_today or state.trades_count >= 2):
+    if working is not None and not _day_done(state, cfg):
         state.phase = "order"
         state.setup = {
             "side": working.side,
@@ -401,7 +447,7 @@ def _update_live_from_day_run(state: LiveState, day_run) -> None:
 
     state.order = None
     state.setup = None
-    state.phase = "day_done" if (state.won_today or state.trades_count >= 2) else "idle"
+    state.phase = "day_done" if _day_done(state, cfg) else "idle"
 
 
 def poll_once(state: LiveState) -> LiveState:
@@ -461,7 +507,10 @@ def poll_once(state: LiveState) -> LiveState:
     recalc_after = dtime.fromisoformat(cfg["session"]["post_session_recalc_after"])
     cal = EventCalendar()
     lock_start = _rules_lock_start_date()
-    for back in range(29, -1, -1):  # oldest first
+    # From the lock start (today always included, for the pre-lock persist below);
+    # without a lock, as far back as the Yahoo 5m window reaches.
+    first = min(lock_start, session_date) if lock_start else session_date - timedelta(days=60)
+    for back in range((session_date - first).days, -1, -1):  # oldest first
         d = session_date - timedelta(days=back)
         if d.weekday() >= 5:
             continue
@@ -524,13 +573,21 @@ def poll_once(state: LiveState) -> LiveState:
         return state
 
     closed5 = _closed_5m_bars(day5_raw)
-    if not closed5.empty:
+    # A feed that ends before an already seen bar is never used for decisions (§3.1).
+    regressed = bool(
+        not closed5.empty
+        and state.last_closed_5m
+        and closed5.index[-1] < datetime.fromisoformat(state.last_closed_5m)
+    )
+    if regressed:
+        closed5 = closed5.iloc[:0]
+    elif not closed5.empty:
         state.last_closed_5m = closed5.index[-1].isoformat()
-    if not day1_raw.empty:
+    if not day1_raw.empty and not regressed:
         state.last_bar_1m = day1_raw.index[-1].isoformat()
 
     # Stale / gap checks — latch sticks for the session (§8.3).
-    stale_now = False
+    stale = False
     stale_min = int(cfg["live"]["stale_data_warn_minutes"])
     if in_rth:
         # Age runs from the last closed bar's close (from the open if none yet). The
@@ -539,22 +596,32 @@ def poll_once(state: LiveState) -> LiveState:
             fresh_at = datetime.fromisoformat(state.last_closed_5m) + timedelta(minutes=5)
         else:
             fresh_at = datetime.combine(session_date, rth_start, tzinfo=ET)
-        if (now - fresh_at).total_seconds() / 60.0 > stale_min:
-            stale_now = True
-            state.data_status = "stale"
-            state.message = f"no new bars >{stale_min}m — new entries blocked"
-            log.warning(state.message)
-            tag = f"stale:{session_date}"
-            if tag not in state.marked_for_review:
-                state.marked_for_review.append(tag)
-                state.marked_for_review = state.marked_for_review[-20:]
-        elif closed5.empty:
-            state.data_status = "waiting_bars"
-            state.message = "waiting for first closed RTH bars"
-        else:
-            state.data_status = "ok"
-    else:
+        stale = regressed or (now - fresh_at).total_seconds() / 60.0 > stale_min
+    state.stale_poll_streak = state.stale_poll_streak + 1 if stale else 0
+    stale_now = state.stale_poll_streak >= _STALE_POLLS_TO_LATCH
+
+    if regressed:
+        state.data_status = "fetch_error"
+        state.message = f"feed ends before last seen bar {state.last_closed_5m} — ignored"
+        log.warning(state.message)
+    elif stale:
+        state.data_status = "stale"
+        state.message = f"no new bars >{stale_min}m"
+        if stale_now:
+            state.message += " — new entries blocked"
+        log.warning(state.message)
+    elif not in_rth:
         state.data_status = state.data_status or "ok"
+    elif closed5.empty:
+        state.data_status = "waiting_bars"
+        state.message = "waiting for first closed RTH bars"
+    else:
+        state.data_status = "ok"
+    if stale_now:
+        tag = f"stale:{session_date}"
+        if tag not in state.marked_for_review:
+            state.marked_for_review.append(tag)
+            state.marked_for_review = state.marked_for_review[-20:]
 
     if closed5.empty:
         if stale_now:
@@ -646,7 +713,7 @@ def poll_once(state: LiveState) -> LiveState:
     if day_run.rejects and not day_run.trades:
         last = day_run.rejects[-1]
         state.message = state.message or f"{last.stage}:{last.reason}"
-    if state.won_today or state.trades_count >= int(cfg["limits"]["max_trades_per_day"]):
+    if _day_done(state, cfg):
         state.phase = "day_done"
 
     _save_state_if_lock_stable(state, poll_lock_gen)

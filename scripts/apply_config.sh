@@ -49,6 +49,9 @@ Flags:
   --test        run pytest suite in Docker
   --no-backtest skip history backtest + verdict (default: run them)
   --help        show this help
+
+--commit/--push refuse to run while src/ tests/ scripts/ have unstaged or
+untracked files. Relocking promotes the image config and resets the Explore draft.
 EOF
 }
 
@@ -79,8 +82,30 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
+# The image is built from the working tree. A commit/tag that lacks code it ran
+# with would misstate the locked rules, so require it to be committed or staged.
+require_code_in_commit() {
+  local status dirty
+  [[ "${DO_COMMIT}" -eq 1 || "${DO_PUSH}" -eq 1 ]] || return 0
+  status="$(git status --porcelain --untracked-files=all -- src tests scripts)"
+  # Second status column: unstaged change, or "?" for untracked.
+  dirty="$(printf '%s\n' "${status}" | grep '^.[^ ]' || true)"
+  if [[ -n "${dirty}" ]]; then
+    echo "Refusing --commit/--push: unstaged or untracked files under src/ tests/ scripts/:" >&2
+    echo "${dirty}" >&2
+    echo "Commit or 'git add' them (or remove them), then re-run." >&2
+    exit 1
+  fi
+}
+require_code_in_commit
+
 echo "==> Building image (bakes config/src/scripts/tests/.streamlit)"
 docker compose build
+
+if [[ "${DO_TEST}" -eq 1 ]]; then
+  echo "==> pytest before relock/deploy (conftest isolates state/reports)"
+  docker compose run --rm --no-deps dashboard python -m pytest tests/ -q --tb=line
+fi
 
 echo "==> Computing factory config hash from image (not locked overlay)"
 NEW_HASH="$(
@@ -129,11 +154,6 @@ docker compose run --rm --no-deps dashboard python scripts/lock_rules.py --from-
 echo "==> docker compose up -d (named volumes only)"
 docker compose up -d
 
-if [[ "${DO_TEST}" -eq 1 ]]; then
-  echo "==> pytest (conftest isolates state/reports away from volumes)"
-  docker compose run --rm --no-deps dashboard python -m pytest tests/ -q --tb=line
-fi
-
 if [[ "${DO_BACKTEST}" -eq 1 ]]; then
   echo "==> history backtest (MNQ + MES → volume reports/, Review pack)"
   docker compose run --rm --no-deps dashboard python -m orb_pullback.backtest
@@ -145,6 +165,8 @@ fi
 
 echo "==> Syncing git-tracked runtime files volume → host"
 ./scripts/sync_runtime_to_host.sh
+
+require_code_in_commit # again: files may have changed during the build/backtest
 
 if [[ "${DO_COMMIT}" -eq 1 ]]; then
   echo "==> Committing config + lock + review pack (if dirty)"

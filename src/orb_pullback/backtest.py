@@ -19,6 +19,7 @@ from orb_pullback.indicators.atr import atr_for_trading_day
 from orb_pullback.indicators.avg_volume import average_volumes
 from orb_pullback.report.artifacts import (
     build_review_pack,
+    history_sample,
     save_day_annotation,
     save_funnel,
     save_summary,
@@ -175,7 +176,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
     for d in dates:
         excl, reason = cal.is_excluded(d, "trade")
         day5 = filter_rth(df5, d)
-        day1 = filter_rth(df1, d) if not df1.empty else None
+        day1 = filter_rth(df1, d, bar_minutes=1) if not df1.empty else None
         q = check_session(day5, d, day1, complete_session=True)
 
         if q.volumes_unreliable:
@@ -377,9 +378,10 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
 
 def main() -> None:
     cfg = load_config()
+    sample = history_sample()
     for inst in cfg["instruments"]:
-        print(f"=== Backtest {inst} ===")
-        res = run_backtest(inst)
+        print(f"=== Backtest {inst} ({sample}) ===")
+        res = run_backtest(inst, sample=sample)
         m = res.metrics
         assert m is not None
         print(res.frequency_note)
@@ -392,8 +394,9 @@ def main() -> None:
         print("account skip rate:", round(res.account_skip_rate, 3))
         if res.volume_halt:
             print("VOLUME HALT — see reports/volume_halt_*.json")
-    pack = build_review_pack(10)
-    print("manual review pack:", pack)
+    if sample == "history":
+        pack = build_review_pack(10)
+        print("manual review pack:", pack)
 
 
 if __name__ == "__main__":

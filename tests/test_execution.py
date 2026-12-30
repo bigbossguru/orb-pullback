@@ -272,3 +272,4 @@ def test_live_position_stays_open_before_flatten_bar_arrives() -> None:
     out = _sim(rows, session_complete=False)
     assert out.position_open
     assert out.trade.exit_reason == "open"
+    assert out.trade.marked == ""  # NO_FLATTEN_BAR only after forced early flatten

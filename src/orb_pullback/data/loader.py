@@ -21,11 +21,20 @@ def _empty_ohlcv() -> pd.DataFrame:
     )
 
 
+_tz_cache_dir: str | None = None
+
+
 def _setup_cache() -> Path:
-    cfg = load_config()
-    cache = Path(cfg["data"]["yfinance_cache_dir"])
+    """yfinance ignores YF_CACHE_DIR by itself; point its cache there explicitly."""
+    global _tz_cache_dir
+    cache = Path(os.environ.get("YF_CACHE_DIR") or load_config()["data"]["yfinance_cache_dir"])
     cache.mkdir(parents=True, exist_ok=True)
     os.environ["YF_CACHE_DIR"] = str(cache)
+    setter = getattr(yf, "set_tz_cache_location", None)
+    # Setting the location closes yfinance's cache DB, so only do it on change.
+    if setter is not None and _tz_cache_dir != str(cache):
+        setter(str(cache))
+        _tz_cache_dir = str(cache)
     return cache
 
 

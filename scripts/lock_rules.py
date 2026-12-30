@@ -15,36 +15,40 @@ from orb_pullback.config import (
     read_rules_lock,
     rules_lock_fields,
 )
+from orb_pullback.runtime_config import reset_runtime_to_factory
 
 
 def promote_factory_to_locked() -> None:
-    """Always replace locked overlay with current factory image bytes."""
+    """Replace locked overlay with factory image bytes and drop the Explore draft."""
     locked_path = locked_config_path()
     locked_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(locked_path, DEFAULT_CONFIG_PATH.read_bytes())
+    reset_runtime_to_factory()
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Lock ORB-Pullback rules (§9.2)")
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "--from-factory",
         action="store_true",
-        default=True,
-        help="Promote image config/config.yaml → state/locked_config.yaml (default)",
+        help="Promote image config/config.yaml → state/locked_config.yaml and reset Explore draft",
     )
-    parser.add_argument(
+    source.add_argument(
         "--keep-ui-lock",
         action="store_true",
-        help="Do not overwrite locked_config.yaml (keep Explore/UI lock snapshot)",
+        help="Keep locked_config.yaml as is (default; promotes factory only if none exists)",
     )
     args = parser.parse_args(argv)
 
-    if args.keep_ui_lock:
-        locked_path = locked_config_path()
-        if not locked_path.exists():
-            promote_factory_to_locked()
-    else:
+    promoted = args.from_factory or not locked_config_path().exists()
+    if promoted:
         promote_factory_to_locked()
+    elif config_hash(source="locked") != config_hash(source="factory"):
+        print(
+            "NOTE: keeping state/locked_config.yaml, which differs from image config. "
+            "Pass --from-factory to apply config/config.yaml."
+        )
 
     cfg = load_config(source="locked")
     new_hash = config_hash(source="locked")
@@ -90,7 +94,7 @@ def main(argv: list[str] | None = None) -> None:
     payload = {
         **fields,
         "note": "Forward sample starts after this lock. Any rule change voids the sample.",
-        "source": "factory" if not args.keep_ui_lock else "keep_ui_lock",
+        "source": "factory" if promoted else "keep_ui_lock",
     }
     atomic_write_json(state, payload)
 

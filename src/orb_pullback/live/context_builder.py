@@ -9,7 +9,7 @@ import pandas as pd
 from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
 from orb_pullback.data.quality import check_session
-from orb_pullback.data.roll import detect_roll_for_session
+from orb_pullback.data.roll import detect_roll_for_session, prior_close_different_contract
 from orb_pullback.data.session import ET, align_to_grid, filter_rth
 from orb_pullback.data.store import list_saved_dates, load_range, load_session
 from orb_pullback.indicators.atr import atr_for_trading_day
@@ -94,15 +94,24 @@ def build_day_context(
         df5 = df5[~df5.index.duplicated(keep="last")]
 
     dates = sorted({ts.date() for ts in df5.index}) if not df5.empty else []
+    prev_close: float | None = None
     for d in dates:
         if d == session_date and not complete_session:
             continue  # don't mark unfinished today as missing for ATR eligibility of priors
         day = filter_rth(df5, d)
+        present = day.dropna(subset=["close"])
         _, missing = align_to_grid(day, d)
         if missing:
             cal.mark_missing_bars(d)
         if detect_roll_for_session(instrument, d, day, try_fetch_front=True):
             cal.mark_roll_day(d)
+        elif not present.empty and prior_close_different_contract(
+            prev_close, float(present.iloc[0]["open"])
+        ):
+            # Overnight contract splice between sessions (§3.3) — exclude from ATR path.
+            cal.mark_roll_day(d)
+        if not present.empty:
+            prev_close = float(present.iloc[-1]["close"])
 
     excl, reason = cal.is_excluded(session_date, "trade")
 
