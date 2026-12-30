@@ -37,7 +37,7 @@ or_filter:
 impulse:
   body_to_range_min: 0.50
   close_location_min: 0.75
-  volume_vs_avg_min: 1.2
+  volume_vs_avg_min: 0
   vwap_lookback_bars: 3
 
 pullback:
@@ -62,7 +62,7 @@ costs:
 
 account_sim:
   starting_equity: 25000.0
-  risk_fraction: 0.005
+  risk_fraction: 0.01
 
 limits:
   max_trades_per_day: 2
