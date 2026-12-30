@@ -79,19 +79,19 @@ docker compose run --rm dashboard python -m orb_pullback.report.verdict
 После изменения конфига или календаря:
 
 ```bash
-# lock + tag + restart + history backtest (обновляет History / Review)
-./scripts/apply_config.sh
+# убрать кэши / мусорные папки (reports;C и т.п.)
+make clean
 
-# то же + commit + push + тесты
-./scripts/apply_config.sh --commit --push --test
+# полная пересборка: Docker rebuild + pytest + backtest + commit + push
+make apply
+
+# то же вручную
+./scripts/apply_config.sh --rebuild --test --commit --push
 
 # без бэктеста (только lock + restart)
 ./scripts/apply_config.sh --no-backtest
-
-# полная пересборка образов
-./scripts/apply_config.sh --rebuild
 ```
 
-Флаги: `--commit`, `--push`, `--test`, `--rebuild`, `--no-backtest`, `--help`.
+Флаги скрипта: `--commit`, `--push`, `--test`, `--rebuild`, `--no-backtest`, `--help`.
 
 Смена hash обнуляет forward-выборку (§9.2). Digests на вкладке Params должны совпасть с `state/rules_lock.json`.
