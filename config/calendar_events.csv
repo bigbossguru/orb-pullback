@@ -132,26 +132,34 @@ date,event_type,note,source
 2027-01-01,SHORT_SESSION,New Year's Day closed,https://www.cmegroup.com/trading-hours
 2027-01-08,NFP,Employment Situation release (Dec 2026),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-01-13,CPI,CPI release (Dec 2026),https://www.bls.gov/schedule/news_release/cpi.htm
+2027-01-18,SHORT_SESSION,MLK Day equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
 2027-01-27,FOMC,FOMC decision day (meeting Jan 26-27),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2027-02-05,NFP,Employment Situation release (Jan 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-02-11,CPI,CPI release (Jan 2027),https://www.bls.gov/schedule/news_release/cpi.htm
+2027-02-15,SHORT_SESSION,Presidents Day equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
 2027-03-05,NFP,Employment Situation release (Feb 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-03-10,CPI,CPI release (Feb 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-03-17,FOMC,FOMC decision day (meeting Mar 16-17),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+2027-03-26,SHORT_SESSION,Good Friday equity index closed,https://www.cmegroup.com/trading-hours
 2027-04-02,NFP,Employment Situation release (Mar 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-04-13,CPI,CPI release (Mar 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-04-28,FOMC,FOMC decision day (meeting Apr 27-28),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2027-05-07,NFP,Employment Situation release (Apr 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-05-12,CPI,CPI release (Apr 2027),https://www.bls.gov/schedule/news_release/cpi.htm
+2027-05-31,SHORT_SESSION,Memorial Day equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
 2027-06-04,NFP,Employment Situation release (May 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-06-09,FOMC,FOMC decision day (meeting Jun 8-9),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2027-06-10,CPI,CPI release (May 2027),https://www.bls.gov/schedule/news_release/cpi.htm
+2027-06-18,SHORT_SESSION,Juneteenth observed equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
+2027-06-19,SHORT_SESSION,Juneteenth (Saturday),https://www.cmegroup.com/trading-hours
 2027-07-02,NFP,Employment Situation release (Jun 2027),https://www.bls.gov/schedule/news_release/empsit.htm
+2027-07-05,SHORT_SESSION,Independence Day observed equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
 2027-07-14,CPI,CPI release (Jun 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-07-28,FOMC,FOMC decision day (meeting Jul 27-28),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2027-08-06,NFP,Employment Situation release (Jul 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-08-11,CPI,CPI release (Jul 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-09-03,NFP,Employment Situation release (Aug 2027),https://www.bls.gov/schedule/news_release/empsit.htm
+2027-09-06,SHORT_SESSION,Labor Day equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
 2027-09-14,CPI,CPI release (Aug 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-09-15,FOMC,FOMC decision day (meeting Sep 14-15),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 2027-10-08,NFP,Employment Situation release (Sep 2027),https://www.bls.gov/schedule/news_release/empsit.htm
@@ -160,5 +168,9 @@ date,event_type,note,source
 2027-11-05,NFP,Employment Situation release (Oct 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-11-10,CPI,CPI release (Oct 2027),https://www.bls.gov/schedule/news_release/cpi.htm
 2027-11-17,FOMC,FOMC decision day (meeting Nov 16-17),https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+2027-11-25,SHORT_SESSION,Thanksgiving equity index halt 12:00 CT,https://www.cmegroup.com/trading-hours
+2027-11-26,SHORT_SESSION,Day after Thanksgiving equity index close 12:15 CT,https://www.cmegroup.com/trading-hours
 2027-12-03,NFP,Employment Situation release (Nov 2027),https://www.bls.gov/schedule/news_release/empsit.htm
 2027-12-10,CPI,CPI release (Nov 2027),https://www.bls.gov/schedule/news_release/cpi.htm
+2027-12-24,SHORT_SESSION,Christmas Day observed equity index closed,https://www.cmegroup.com/trading-hours
+2027-12-25,SHORT_SESSION,Christmas Day (Saturday),https://www.cmegroup.com/trading-hours

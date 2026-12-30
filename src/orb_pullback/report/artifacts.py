@@ -33,27 +33,24 @@ def archive_voided_forward_sample(*, stamp: str | None = None) -> list[str]:
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     moved: list[str] = []
 
-    for pattern in ("trades_*_forward.csv", "rejects_*_forward.csv"):
+    for pattern in (
+        "trades_*_forward.csv",
+        "rejects_*_forward.csv",
+        "funnel_*_forward.json",
+        "summary_*_forward.json",
+        "report_*_forward.md",
+        "report_*_forward.json",
+        "live_recalc_diff_*",
+        "volume_halt_*_forward*",
+    ):
         for path in reports.glob(pattern):
             if "_archived_" in path.name:
+                continue
+            if not path.is_file():
                 continue
             dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
             path.rename(dest)
             moved.append(str(dest))
-
-    for path in reports.glob("funnel_*_forward.json"):
-        if "_archived_" in path.name:
-            continue
-        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
-        path.rename(dest)
-        moved.append(str(dest))
-
-    for path in reports.glob("summary_*_forward.json"):
-        if "_archived_" in path.name:
-            continue
-        dest = path.with_name(f"{path.stem}_archived_{stamp}{path.suffix}")
-        path.rename(dest)
-        moved.append(str(dest))
 
     ann_root = reports / "annotations"
     if ann_root.is_dir():

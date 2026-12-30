@@ -11,7 +11,15 @@
 
 ## Запуск
 
+- Runtime (`data`, `state`, `reports`) — **named volumes** `orb_data` / `orb_state` / `orb_reports`
+- Код и конфиг (`src`, `config`, `scripts`, `tests`, `.streamlit`) — **в образе** при `docker compose build`
+
+После правки `config.yaml` или кода нужен rebuild образа (`make apply` или `docker compose up -d --build`).
+
 ```bash
+# первый раз: перенести уже накопленные данные с хоста в volumes
+make volumes-migrate
+
 docker compose build
 docker compose up -d
 ```
@@ -19,6 +27,12 @@ docker compose up -d
 Дашборд: http://127.0.0.1:8501
 
 Сервисы: `dashboard` (UI) и `live` (paper на MNQ).
+
+Экспорт lock/review pack на хост (для git): `make volumes-sync`.
+
+Вкладка **Params**: draft в `state/runtime_config.yaml` (volume).  
+**Explore / Recalc history** — пересчёт History без смены lock.  
+**Lock & reset forward** — фиксация draft + void forward. Live всегда на locked.
 
 ## Тесты
 
@@ -34,7 +48,7 @@ docker compose run --rm dashboard pytest -q
 docker compose run --rm dashboard python scripts/accumulate_data.py
 ```
 
-Накопление 5m/1m MNQ и MES в `data/candles/`.
+Накопление 5m/1m MNQ и MES в volume `orb_data` (`/app/data/candles/`).
 
 ## Бэктест (история — только проверка кода)
 
@@ -82,16 +96,16 @@ docker compose run --rm dashboard python -m orb_pullback.report.verdict
 # убрать кэши / мусорные папки (reports;C и т.п.)
 make clean
 
-# полная пересборка: Docker rebuild + pytest + backtest + commit + push
+# полная пересборка: image rebuild + pytest + backtest + commit + push
 make apply
 
 # то же вручную
-./scripts/apply_config.sh --rebuild --test --commit --push
+./scripts/apply_config.sh --test --commit --push
 
-# без бэктеста (только lock + restart)
+# без бэктеста (rebuild + lock + up)
 ./scripts/apply_config.sh --no-backtest
 ```
 
-Флаги скрипта: `--commit`, `--push`, `--test`, `--rebuild`, `--no-backtest`, `--help`.
+Флаги скрипта: `--commit`, `--push`, `--test`, `--no-backtest`, `--help` (rebuild всегда).
 
-Смена hash обнуляет forward-выборку (§9.2). Digests на вкладке Params должны совпасть с `state/rules_lock.json`.
+Смена hash обнуляет forward-выборку (§9.2). Так же действует изменение или удаление строк календаря с датой не позже даты lock; добавление будущих дат выборку не обнуляет. Digests на вкладке Params должны совпасть с `state/rules_lock.json`.

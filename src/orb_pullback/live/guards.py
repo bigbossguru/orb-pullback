@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from orb_pullback.calendar_events import EventCalendar
+from orb_pullback.data.session import ET, session_open
 from orb_pullback.live.state import LiveState
 from orb_pullback.signals.engine import DayContext
 from orb_pullback.signals.types import Trade
@@ -27,30 +28,49 @@ def apply_live_entry_guards(
     volumes_unreliable: bool,
     stale_now: bool,
     missing_closed: bool,
+    now: datetime | None = None,
 ) -> tuple[DayContext, str]:
     """
     Mutate latch on `state` and return (ctx, block_reason).
 
     Outage latch sticks for the session once stale/hole is seen — recovering
     bars alone must not re-enable new entries without operator review marks.
+    The latch leaves `ctx.trade_allowed` alone: the day is re-simulated from bars
+    on every poll, so earlier positions and working orders must survive. New
+    entries are refused via `entries_cutover_ts`.
     """
     if should_latch_outage(stale=stale_now, missing_closed=missing_closed):
         state.outage_latch = True
         state.gap_block_entries = True
+
+    latched = state.outage_latch or state.gap_block_entries
+    if latched and state.outage_latch_since is None:
+        state.outage_latch_since = (now or datetime.now(tz=ET)).isoformat()
+        # Wall clock runs ahead of the delayed feed, so cut at the first bar not yet seen.
+        if state.last_closed_5m:
+            cutover = datetime.fromisoformat(state.last_closed_5m) + timedelta(minutes=5)
+        else:
+            cutover = session_open(ctx.session_date)
+        if missing_closed and ctx.first_gap_ts is not None:
+            cutover = min(cutover, ctx.first_gap_ts)
+        state.outage_entry_cutover = cutover.isoformat()
 
     if volumes_unreliable:
         ctx.trade_allowed = False
         ctx.exclude_reason = ctx.exclude_reason or "volumes_unreliable"
         return ctx, "volumes_unreliable"
 
-    if state.outage_latch or state.gap_block_entries:
-        ctx.trade_allowed = False
-        reason = "outage_latch" if state.outage_latch else "gap_block_entries"
-        if not ctx.exclude_reason:
-            ctx.exclude_reason = reason
-        return ctx, reason
+    if latched:
+        return ctx, "outage_latch" if state.outage_latch else "gap_block_entries"
 
     return ctx, ""
+
+
+def entries_cutover_ts(state: LiveState) -> datetime | None:
+    """Setups signaled at/after this time are not taken; None while not latched."""
+    if not (state.outage_latch or state.gap_block_entries) or not state.outage_entry_cutover:
+        return None
+    return datetime.fromisoformat(state.outage_entry_cutover)
 
 
 def mark_drawdown_warn(trades: list[Trade], warn_r: float = 10.0) -> None:

@@ -25,6 +25,8 @@ class SimOutcome:
     event_time: datetime | None = None
     # Position still open (no flatten bar yet) — live intraday.
     position_open: bool = False
+    # Order still working: the rest of its window has not arrived yet — live intraday.
+    pending: bool = False
 
 
 def _slip(tick: float, ticks: int = 1) -> float:
@@ -55,11 +57,13 @@ def _as_ts(ts: datetime | pd.Timestamp, idx: pd.DatetimeIndex) -> pd.Timestamp:
     return t
 
 
-def _order_active_5m(session: pd.DataFrame, signal_time: datetime, n: int, last_entry: time) -> pd.DataFrame:
+def _order_active_5m(
+    session: pd.DataFrame, signal_time: datetime, n: int, last_entry: time
+) -> list[pd.Timestamp]:
+    """The order's 5m clock-grid slots (signal+5m, +10m, …), present in `session` or not."""
     sig = _as_ts(signal_time, session.index)
-    future = session[session.index > sig]
-    active = future.iloc[:n]
-    return active[active.index.time <= last_entry]
+    slots = [sig + pd.Timedelta(minutes=5 * k) for k in range(1, n + 1)]
+    return [ts for ts in slots if ts.time() <= last_entry]
 
 
 def _path_for_window(
@@ -170,21 +174,23 @@ def simulate_setup(
     commission_per_side: float,
     slip_ticks: int = 1,
     contracts: int = 1,
+    session_complete: bool = True,
 ) -> SimOutcome:
+    """`session_complete=False` (live intraday): bars past the last one are still to come."""
     cfg = load_config()
     order_bars = int(cfg["pullback"]["order_active_bars"])
     last_entry = time.fromisoformat(cfg["session"]["last_entry_bar_open"])
     flatten_t = time.fromisoformat(cfg["session"]["flatten_bar_open"])
     rr = float(cfg["targets"]["reward_risk"])
 
-    session = filter_rth(bars_5m, setup.date)
+    session = filter_rth(bars_5m, setup.date).dropna(subset=["open", "high", "low", "close"])
     if session.empty:
         return SimOutcome(cancelled=True, cancel_reason="no_bars", event_time=setup.signal_time)
 
     m1_day = filter_rth(bars_1m, setup.date, bar_minutes=1) if bars_1m is not None and not bars_1m.empty else None
 
     active = _order_active_5m(session, setup.signal_time, order_bars, last_entry)
-    if active.empty:
+    if not active:
         return SimOutcome(
             cancelled=True,
             cancel_reason="order_expired_empty",
@@ -202,7 +208,17 @@ def simulate_setup(
     event_source: Literal["1m", "5m"] = "5m"
     cancel_event: datetime | None = None
 
-    for ts5, _row5 in active.iterrows():
+    for ts5 in active:
+        if ts5 not in session.index:
+            if not session_complete and ts5 > session.index[-1]:
+                return SimOutcome(pending=True, event_time=setup.signal_time)
+            # §3.2: we cannot know what happened in the hole — pull the order.
+            return SimOutcome(
+                cancelled=True,
+                cancel_reason="gap_in_order_window",
+                event_time=ts5.to_pydatetime(),
+            )
+
         # Mid cancel on working order uses the 5m close (§5.3).
         # Check after scanning this bar's path for entry/stop-before-entry.
         next_5 = ts5 + pd.Timedelta(minutes=5)
@@ -315,8 +331,16 @@ def simulate_setup(
             exit_time = flatten_ts
             px = float(session.loc[flatten_ts, "open"])
             exit_px = _adverse_time_exit(side, px, tick_size, slip_ticks)
+        elif session_complete:
+            # The 15:55 bar will never arrive: flatten at the last close, marked.
+            last_bars = manage if not manage.empty else session
+            exit_reason = "time"
+            exit_time = last_bars.index[-1]
+            px = float(last_bars.iloc[-1]["close"])
+            exit_px = _adverse_time_exit(side, px, tick_size, slip_ticks)
+            marked = "NO_FLATTEN_BAR"
         else:
-            # Spec: no invented time exit. Keep position marked.
+            # 15:55 not here yet — keep the position open.
             if manage.empty:
                 last_ts = entry_time
                 last_px = entry_px

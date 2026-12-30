@@ -154,6 +154,8 @@ def run_day(
     sample: str = "history",
     max_trades: int | None = None,
     stop_after_win: bool | None = None,
+    block_new_entries_at: datetime | None = None,
+    session_complete: bool = True,
 ) -> DayRunResult:
     """
     Single shared state machine (§5.5 / §6.3):
@@ -162,6 +164,9 @@ def run_day(
 
     §3.2 gaps: block new entries only when a hole is at/before the decision bar;
     manage open risk on available bars and mark; keep trades that closed before a hole.
+
+    `block_new_entries_at` (§8.3 live outage) refuses setups signaled at/after it.
+    `session_complete=False` leaves unfinished orders and positions working.
     """
     cfg = load_config()
     inst = cfg["instruments"][instrument]
@@ -237,6 +242,19 @@ def run_day(
             )
             break
 
+        if block_new_entries_at is not None and _as_ts(setup.signal_time, bars.index) >= _as_ts(
+            block_new_entries_at, bars.index
+        ):
+            out.rejects.append(
+                Reject(
+                    session_date,
+                    "order",
+                    "entries_blocked",
+                    {"signal": str(setup.signal_time), "blocked_at": str(block_new_entries_at)},
+                )
+            )
+            break
+
         out.setups.append(setup)
 
         outcome = simulate_setup(
@@ -248,7 +266,12 @@ def run_day(
             commission_per_side=commission,
             slip_ticks=slip,
             contracts=1,
+            session_complete=session_complete,
         )
+
+        if outcome.pending:
+            out.working_order = setup
+            break
 
         if outcome.cancelled or outcome.trade is None:
             out.rejects.append(
@@ -266,6 +289,22 @@ def run_day(
             continue
 
         trade = outcome.trade
+        # §3.2: a hole between the signal and the fill voids the entry.
+        if (
+            first_gap is not None
+            and _as_ts(setup.signal_time, bars.index)
+            < _as_ts(first_gap, bars.index)
+            <= _as_ts(trade.entry_time, bars.index)
+        ):
+            out.rejects.append(
+                Reject(
+                    session_date,
+                    "order",
+                    "gap_before_fill",
+                    {"signal": str(setup.signal_time), "first_gap": str(first_gap)},
+                )
+            )
+            break
         _mark_gap(trade, first_gap, bars.index)
 
         if outcome.position_open or trade.exit_reason == "open":

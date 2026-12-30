@@ -75,7 +75,9 @@ def write_rejects(path: Path, rejects: list[Reject], instrument: str, *, append:
     if append and path.exists() and lines:
         import pandas as pd
 
-        old = pd.read_csv(path).to_dict(orient="records")
+        old_df = pd.read_csv(path)
+        old_df = old_df.dropna(how="all")
+        old = old_df.to_dict(orient="records")
         lines = old + lines
     # Crash-safe: append-before-lock can retry — keep first occurrence of each key.
     seen: set[tuple[str, str, str, str, str]] = set()
@@ -99,7 +101,8 @@ def _csv_string(fields: list[str], rows: list[dict]) -> str:
     from io import StringIO
 
     sio = StringIO()
-    w = csv.DictWriter(sio, fieldnames=fields)
+    # Force LF so Windows hosts don't create blank rows on pandas round-trip.
+    w = csv.DictWriter(sio, fieldnames=fields, lineterminator="\n")
     w.writeheader()
     for row in rows:
         w.writerow(row)

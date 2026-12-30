@@ -200,3 +200,75 @@ def test_1555_open_beats_later_stop_in_same_bar() -> None:
     assert trade is not None
     assert trade.exit_reason == "time"
     assert trade.exit_price == 101.75
+
+
+def _window_setup(d: date) -> Setup:
+    return Setup(
+        date=d,
+        side="long",
+        impulse_time=datetime(d.year, d.month, d.day, 10, 0, tzinfo=ET),
+        signal_time=datetime(d.year, d.month, d.day, 10, 10, tzinfo=ET),
+        orh=100,
+        orl=90,
+        mid=95,
+        width=10,
+        entry_stop=102.0,
+        stop=99.0,
+        atr=40,
+    )
+
+
+_SIGNAL_ROWS = [
+    (9, 30, 95, 100, 90, 95, 1000),
+    (10, 10, 101, 101.5, 100.5, 101.2, 1000),
+]
+_UNFILLED_1015 = (10, 15, 101.2, 101.5, 100.5, 101.0, 1000)
+_FILL_1015 = (10, 15, 101.5, 103.0, 101.0, 102.5, 1000)
+
+
+def _sim(rows, **kwargs):
+    d = date(2024, 7, 5)
+    return simulate_setup(
+        _window_setup(d),
+        make_session(d, rows),
+        None,
+        tick_size=0.25,
+        point_value=2.0,
+        commission_per_side=1.0,
+        **kwargs,
+    )
+
+
+def test_live_order_pending_until_its_window_has_arrived() -> None:
+    for rows in (_SIGNAL_ROWS, _SIGNAL_ROWS + [_UNFILLED_1015]):
+        out = _sim(rows, session_complete=False)
+        assert out.pending and not out.cancelled and out.trade is None
+
+    rows = _SIGNAL_ROWS + [_UNFILLED_1015, (10, 20, 101.0, 101.5, 100.5, 101.0, 1000)]
+    out = _sim(rows, session_complete=False)
+    assert out.cancel_reason == "order_expired_unfilled"
+
+
+def test_missing_slot_in_order_window_cancels() -> None:
+    """§3.2: the window is clock slots, so 10:25 can't stand in for a missing 10:20."""
+    rows = _SIGNAL_ROWS + [_UNFILLED_1015, (10, 25, 101.5, 103.0, 101.0, 102.5, 1000)]
+    for complete in (True, False):
+        out = _sim(rows, session_complete=complete)
+        assert out.cancel_reason == "gap_in_order_window"
+        assert out.event_time == datetime(2024, 7, 5, 10, 20, tzinfo=ET)
+
+
+def test_missing_flatten_bar_exits_at_last_close() -> None:
+    rows = _SIGNAL_ROWS + [_FILL_1015, (15, 50, 102.5, 103.0, 101.5, 102.0, 1000)]
+    out = _sim(rows)
+    assert not out.position_open
+    assert out.trade.exit_reason == "time"
+    assert out.trade.exit_price == 101.75  # last close 102.0 minus 1 tick
+    assert out.trade.marked == "NO_FLATTEN_BAR"
+
+
+def test_live_position_stays_open_before_flatten_bar_arrives() -> None:
+    rows = _SIGNAL_ROWS + [_FILL_1015, (15, 50, 102.5, 103.0, 101.5, 102.0, 1000)]
+    out = _sim(rows, session_complete=False)
+    assert out.position_open
+    assert out.trade.exit_reason == "open"

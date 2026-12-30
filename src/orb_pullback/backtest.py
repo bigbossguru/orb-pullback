@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 
 import pandas as pd
@@ -12,7 +12,7 @@ from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
 from orb_pullback.data.quality import check_session
 from orb_pullback.data.roll import detect_roll_for_session
-from orb_pullback.data.session import align_to_grid, filter_rth
+from orb_pullback.data.session import ET, align_to_grid, filter_rth
 from orb_pullback.data.store import list_saved_dates, load_range
 from orb_pullback.day_runner import DayRunResult, run_day
 from orb_pullback.indicators.atr import atr_for_trading_day
@@ -71,6 +71,13 @@ class BacktestResult:
     account_trades: list[AccountSimTrade] = field(default_factory=list)
     frequency_note: str = ""
     volume_halt: bool = False
+
+
+def _session_finished(d: date) -> bool:
+    """False for today's session before the post-session cutoff (bars still arriving)."""
+    now = datetime.now(tz=ET)
+    after = time.fromisoformat(load_config()["session"]["post_session_recalc_after"])
+    return d < now.date() or (d == now.date() and now.time() >= after)
 
 
 def _session_dates_from_df(df: pd.DataFrame) -> list[date]:
@@ -189,8 +196,6 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
             cal.mark_missing_bars(d)
             ts = pd.Timestamp(q.missing_5m[0])
             if ts.tzinfo is None:
-                from orb_pullback.data.session import ET
-
                 ts = ts.tz_localize(ET)
             first_gap = ts.to_pydatetime()
 
@@ -241,6 +246,7 @@ def run_backtest(instrument: str | None = None, *, sample: str = "history") -> B
             bars_1m=day1,
             ctx=ctx,
             sample=sample,
+            session_complete=_session_finished(d),
         )
         # run_day marks GAP_WHILE_OPEN; keep closed-before-gap trades unmarked.
 

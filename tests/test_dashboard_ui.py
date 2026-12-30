@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 
 import pandas as pd
 
+from orb_pullback.config import rules_lock_fields
 from orb_pullback.dashboard.app import (
     _atr_filter_text,
     _chart_payload,
@@ -344,6 +345,7 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
     assert "abcdef12" in locked
     assert 'class="orb-up">locked</span>' in locked
     assert "unlocked" not in locked
+    assert "locked" in locked  # header label
     assert locked.count("orb-panel") >= 4
     assert "orb-section-label" in locked
     assert "orb-tile-grid" in locked
@@ -405,10 +407,16 @@ def test_params_tab_html_tiles_timeline_and_lock_badge():
 
 def test_rules_locked_reads_state_file(tmp_path, monkeypatch):
     monkeypatch.setattr("orb_pullback.dashboard.app._state_dir", lambda: tmp_path)
-    assert _rules_locked("abc") is False
-    (tmp_path / "rules_lock.json").write_text(json.dumps({"config_hash": "abc"}), encoding="utf-8")
-    assert _rules_locked("abc") is True
+    monkeypatch.setenv("ORB_STATE_DIR", str(tmp_path))
+    lock = rules_lock_fields()
+    digest = lock["config_hash"]
+    assert _rules_locked(digest) is False
+    (tmp_path / "rules_lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    assert _rules_locked(digest) is True
     assert _rules_locked("other") is False
+    stale = {**lock, "calendar_hash_through_lock": "stale"}
+    (tmp_path / "rules_lock.json").write_text(json.dumps(stale), encoding="utf-8")
+    assert _rules_locked(digest) is False
 
 
 def test_params_tab_replaces_config_json():
@@ -416,8 +424,10 @@ def test_params_tab_replaces_config_json():
     assert "_params_tab(cfg)" in params
     assert "st.json" not in params
     src = inspect.getsource(_params_tab)
-    assert "config_hash()" in src
-    assert "rules_lock.json" in src or "_rules_locked" in src
+    assert "config_hash" in src
+    assert "_rules_locked" in src or "rules_lock" in src
+    assert "Explore" in src or "explore" in src
+    assert "Lock" in src
     assert "st.json" not in src
     assert "params_tab_html" in src
 

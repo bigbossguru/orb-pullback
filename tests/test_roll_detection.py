@@ -6,8 +6,10 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 
-from orb_pullback.data.roll import detect_roll_for_session, find_roll_moment
+from orb_pullback.data import roll
+from orb_pullback.data.roll import detect_roll_for_session, find_roll_moment, front_month_yahoo
 from tests.conftest import make_session
 
 ET = ZoneInfo("America/New_York")
@@ -35,6 +37,37 @@ def test_find_roll_moment_after_divergence() -> None:
     ts = find_roll_moment(cont, front, tolerance=2.0)
     assert ts is not None
     assert ts.to_pydatetime().hour == 11 and ts.to_pydatetime().minute == 30
+
+
+@pytest.mark.parametrize(
+    ("day", "ticker"),
+    [
+        (date(2026, 3, 16), "MNQM26.CME"),
+        (date(2026, 6, 15), "MNQU26.CME"),
+        (date(2026, 9, 14), "MNQZ26.CME"),
+        (date(2026, 12, 11), "MNQZ26.CME"),  # Friday before expiry week
+        (date(2026, 12, 14), "MNQH27.CME"),  # expiry week Monday
+        (date(2026, 12, 18), "MNQH27.CME"),  # expiry Friday
+        (date(2026, 12, 21), "MNQH27.CME"),
+        (date(2027, 1, 4), "MNQH27.CME"),
+    ],
+)
+def test_front_month_is_new_contract_from_expiry_week(day: date, ticker: str) -> None:
+    assert front_month_yahoo("MNQ", day) == ticker
+
+
+def test_detect_roll_fetches_new_contract(monkeypatch) -> None:
+    d = date(2026, 6, 15)
+    requested: list[str] = []
+
+    def fake_fetch(ticker: str, *args: object, **kwargs: object) -> pd.DataFrame:
+        requested.append(ticker)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(roll, "fetch_history", fake_fetch)
+    bars = make_session(d, [(9, 30, 200, 201, 199, 200, 1000), (9, 35, 200, 201, 199, 200, 1000)])
+    detect_roll_for_session("MNQ", d, bars, try_fetch_front=True)
+    assert requested == ["MNQU26.CME"]
 
 
 def test_detect_roll_uses_front_compare_without_jump() -> None:

@@ -1,4 +1,4 @@
-"""Streamlit dashboard — displays module outputs only (§8.1)."""
+"""Streamlit dashboard — History/Live/Forward display; Params can Explore/Lock rules."""
 
 from __future__ import annotations
 
@@ -13,7 +13,15 @@ import streamlit as st
 from lightweight_charts_v5 import lightweight_charts_v5_component
 
 from orb_pullback import __version__
-from orb_pullback.config import config_hash, load_config
+from orb_pullback.config import config_hash, load_config, rules_lock_mismatch
+from orb_pullback.runtime_config import (
+    apply_strategy_overrides,
+    ensure_runtime_config,
+    lock_runtime_and_void_forward,
+    read_explore_job,
+    run_explore_backtest,
+    save_runtime_config,
+)
 from orb_pullback.dashboard.chart_theme import (
     candlestick_series_options,
     chart_pane,
@@ -537,8 +545,9 @@ def _live_tab(cfg: dict) -> None:
     lock_p = _state_dir() / "rules_lock.json"
     if lock_p.exists():
         lock = json.loads(lock_p.read_text(encoding="utf-8"))
-        if lock.get("config_hash") != config_hash():
-            st.error("config hash ≠ rules lock — forward append заблокирован. Запустите lock_rules.py")
+        reason = rules_lock_mismatch(lock)
+        if reason:
+            st.error(f"{reason} — forward append заблокирован. Запустите lock_rules.py")
     else:
         st.warning("Нет rules_lock.json — официальный forward не пишется")
 
@@ -675,7 +684,7 @@ def _rules_locked(digest: str) -> bool:
     if not lock_p.exists():
         return False
     lock = json.loads(lock_p.read_text(encoding="utf-8"))
-    return lock.get("config_hash") == digest
+    return lock.get("config_hash") == digest and not rules_lock_mismatch(lock)
 
 
 def _metric_tile(label: str, value: str, *, accent: bool = False) -> str:
@@ -848,8 +857,14 @@ def _filters_panel(cfg: dict) -> str:
     )
 
 
-def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
-    """Read-only Params markup. Does not interpret or change strategy rules."""
+def params_tab_html(
+    cfg: dict,
+    *,
+    digest: str,
+    locked_ok: bool,
+    explore_digest: str | None = None,
+) -> str:
+    """Params summary markup (costs / filters snapshot / session / verdict)."""
     costs = cfg.get("costs") or {}
     targets = cfg.get("targets") or {}
     verdict_cfg = cfg.get("verdict") or {}
@@ -862,6 +877,15 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
         if locked_ok
         else '<span class="orb-down">unlocked / mismatch</span>'
     )
+    explore_bit = ""
+    if explore_digest:
+        diverge = explore_digest != digest
+        tone = "orb-down" if diverge else "orb-up"
+        label = "explore ≠ lock" if diverge else "explore = lock"
+        explore_bit = (
+            f' · explore <code>{html.escape(explore_digest[:8])}</code> '
+            f'<span class="{tone}">{label}</span>'
+        )
     cost_tiles = [
         _metric_tile("Slippage ticks", _fmt_num(costs.get("slippage_ticks"))),
         _metric_tile("Commission / side", _fmt_num(costs.get("commission_per_contract_per_side"))),
@@ -880,7 +904,7 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
     ]
     return (
         f'<div class="orb-panel" style="margin-bottom:10px;">'
-        f"<strong>config</strong> <code>{html.escape(digest[:8])}</code> {badge}"
+        f"<strong>locked</strong> <code>{html.escape(digest[:8])}</code> {badge}{explore_bit}"
         f"</div>"
         '<div class="orb-section-label">COSTS</div>'
         f"{_tile_grid(cost_tiles, 3)}"
@@ -891,9 +915,171 @@ def params_tab_html(cfg: dict, *, digest: str, locked_ok: bool) -> str:
 
 
 def _params_tab(cfg: dict) -> None:
-    h = config_hash()
-    locked_ok = _rules_locked(h)
-    st.markdown(params_tab_html(cfg, digest=h, locked_ok=locked_ok), unsafe_allow_html=True)
+    """Editable strategy filters: Explore (history only) vs Lock (void forward)."""
+    locked_cfg = load_config(source="locked")
+    locked_h = config_hash(source="locked")
+    locked_ok = _rules_locked(locked_h)
+    runtime = ensure_runtime_config()
+    explore_h = config_hash(source="runtime")
+
+    st.markdown(
+        params_tab_html(
+            locked_cfg,
+            digest=locked_h,
+            locked_ok=locked_ok,
+            explore_digest=explore_h,
+        ),
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Explore пересчитывает History/Review под draft в volume. "
+        "Live/Forward всегда на locked. Lock фиксирует draft и обнуляет forward (§9.2)."
+    )
+
+    or_f = dict(runtime.get("or_filter") or {})
+    impulse = dict(runtime.get("impulse") or {})
+    pullback = dict(runtime.get("pullback") or {})
+    targets = dict(runtime.get("targets") or {})
+    limits = dict(runtime.get("limits") or {})
+
+    with st.form("params_explore_form"):
+        st.markdown("##### Strategy draft (Explore)")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            or_enabled = st.checkbox("OR width filter", value=bool(or_f.get("enabled", True)))
+            or_vol = st.checkbox(
+                "OR volume ≥ avg",
+                value=bool(or_f.get("require_volume_vs_avg", True)),
+            )
+            w_min = st.number_input("w_atr_min", value=float(or_f.get("w_atr_min", 0.15)), step=0.01, format="%.2f")
+            w_max = st.number_input("w_atr_max", value=float(or_f.get("w_atr_max", 0.50)), step=0.01, format="%.2f")
+        with c2:
+            body_on = st.checkbox("Impulse body/close", value=bool(impulse.get("require_body_shape", True)))
+            vol_on = st.checkbox("Impulse volume", value=bool(impulse.get("require_volume", True)))
+            vwap_on = st.checkbox("VWAP slope", value=bool(impulse.get("require_vwap_slope", True)))
+            body = st.number_input(
+                "body_to_range_min",
+                value=float(impulse.get("body_to_range_min", 0.5)),
+                step=0.05,
+                format="%.2f",
+            )
+            close_loc = st.number_input(
+                "close_location_min",
+                value=float(impulse.get("close_location_min", 0.75)),
+                step=0.05,
+                format="%.2f",
+            )
+            vol_mult = st.number_input(
+                "volume_vs_avg_min",
+                value=float(impulse.get("volume_vs_avg_min", 0.0)),
+                step=0.1,
+                format="%.2f",
+            )
+        with c3:
+            touch_on = st.checkbox("Require touch", value=bool(pullback.get("require_touch", True)))
+            mid_on = st.checkbox("Close vs mid", value=bool(pullback.get("require_close_vs_mid", True)))
+            pb_vol_on = st.checkbox(
+                "Pullback vol < impulse",
+                value=bool(pullback.get("require_volume_less", True)),
+            )
+            max_stop_on = st.checkbox("Max stop × W", value=bool(pullback.get("require_max_stop", True)))
+            touch_w = st.number_input(
+                "touch_offset_w",
+                value=float(pullback.get("touch_offset_w", 0.25)),
+                step=0.05,
+                format="%.2f",
+            )
+            max_stop_w = st.number_input(
+                "max_stop_distance_w",
+                value=float(pullback.get("max_stop_distance_w", 0.75)),
+                step=0.05,
+                format="%.2f",
+            )
+            rr = st.number_input(
+                "reward_risk",
+                value=float(targets.get("reward_risk", 2.0)),
+                step=0.1,
+                format="%.2f",
+            )
+            max_trades = st.number_input(
+                "max_trades_per_day",
+                value=int(limits.get("max_trades_per_day", 2)),
+                min_value=1,
+                step=1,
+            )
+            stop_win = st.checkbox(
+                "Stop after winning day",
+                value=bool(limits.get("stop_after_winning_day", True)),
+            )
+
+        save_only = st.form_submit_button("Save draft")
+        explore = st.form_submit_button("Explore / Recalc history", type="primary")
+
+    if save_only or explore:
+        overrides = {
+            "or_filter": {
+                **or_f,
+                "enabled": or_enabled,
+                "require_volume_vs_avg": or_vol,
+                "w_atr_min": float(w_min),
+                "w_atr_max": float(w_max),
+            },
+            "impulse": {
+                **impulse,
+                "require_body_shape": body_on,
+                "require_volume": vol_on,
+                "require_vwap_slope": vwap_on,
+                "body_to_range_min": float(body),
+                "close_location_min": float(close_loc),
+                "volume_vs_avg_min": float(vol_mult),
+            },
+            "pullback": {
+                **pullback,
+                "require_touch": touch_on,
+                "require_close_vs_mid": mid_on,
+                "require_volume_less": pb_vol_on,
+                "require_max_stop": max_stop_on,
+                "touch_offset_w": float(touch_w),
+                "max_stop_distance_w": float(max_stop_w),
+            },
+            "targets": {**targets, "reward_risk": float(rr)},
+            "limits": {
+                **limits,
+                "max_trades_per_day": int(max_trades),
+                "stop_after_winning_day": bool(stop_win),
+            },
+        }
+        draft = apply_strategy_overrides(runtime, overrides)
+        save_runtime_config(draft)
+        st.success("Draft saved to state/runtime_config.yaml")
+        if explore:
+            with st.spinner("Running history backtest (Explore)…"):
+                result = run_explore_backtest()
+            if result.get("ok"):
+                st.success(f"History refreshed · explore hash {result.get('explore_hash')}")
+                st.rerun()
+            else:
+                st.error(f"Explore failed: {result.get('error')}")
+
+    job = read_explore_job()
+    if job:
+        st.caption(
+            f"Last Explore job: {job.get('status')} — {job.get('message', '')} "
+            f"({job.get('updated_at_utc', '')})"
+        )
+
+    st.markdown("---")
+    st.markdown("##### Lock & forward")
+    st.warning("Lock копирует draft → locked, обновляет rules_lock и **архивирует forward** (§9.2).")
+    confirm = st.checkbox("I understand this voids the forward sample")
+    if st.button("Lock & reset forward", disabled=not confirm, type="primary"):
+        result = lock_runtime_and_void_forward()
+        if result.get("ok"):
+            st.success(f"Locked {result.get('config_hash')} · forward archived")
+            st.info("Restart live container if it was mid-session: docker compose restart live")
+            st.rerun()
+        else:
+            st.error(str(result))
 
 
 def _side_chip(kind: str, label: str) -> str:
@@ -953,7 +1139,8 @@ def _review_tab() -> None:
 def main() -> None:
     st.set_page_config(page_title="ORB-Pullback", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(inject_css(), unsafe_allow_html=True)
-    cfg = load_config()
+    # Live/Forward/official digests always use locked (or factory if never locked).
+    cfg = load_config(source="locked")
     tab_live, tab_hist, tab_fwd, tab_params, tab_review = st.tabs(
         ["Live paper", "History", "Forward", "Params", "Review"]
     )
@@ -962,7 +1149,7 @@ def main() -> None:
     with tab_hist:
         _sample_tab("history", cfg)
     with tab_fwd:
-        st.caption("Official forward = post-16:20 live recalc (§8.3).")
+        st.caption("Official forward = post-16:20 live recalc (§8.3). Live ignores Explore draft.")
         _sample_tab("forward", cfg)
     with tab_params:
         _params_tab(cfg)

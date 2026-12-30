@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Apply config/calendar changes: relock rules (§9.2), tag, restart stack,
-# re-run history backtest (History / Review / funnel), optional tests.
+# Apply config/calendar changes: rebuild image (config baked in), relock (§9.2),
+# restart stack, re-run history backtest, optional tests/commit/push.
+# Runtime data (data/state/reports) lives in Docker named volumes.
 #
 # Usage:
 #   ./scripts/apply_config.sh
 #   ./scripts/apply_config.sh --commit --push --test
-#   ./scripts/apply_config.sh --rebuild
 #   ./scripts/apply_config.sh --no-backtest
 #
 # Flags:
 #   --commit      commit config, calendar, lock, review pack if dirty
 #   --push        git push HEAD + rules-lock tag
 #   --test        run pytest suite in Docker
-#   --rebuild     docker compose build (default is restart only; YAML is bind-mounted)
 #   --no-backtest skip history backtest + verdict (default: run them)
 #   --help        show this help
 
@@ -24,25 +23,26 @@ cd "$ROOT"
 DO_COMMIT=0
 DO_PUSH=0
 DO_TEST=0
-DO_REBUILD=0
 DO_BACKTEST=1
 
 usage() {
   cat <<'EOF'
-Apply config/calendar changes: relock rules (§9.2), tag, restart stack,
-re-run history backtest (History / Review / funnel).
+Apply config/calendar changes: rebuild image (config/src/scripts baked in),
+relock rules (§9.2), restart stack, re-run history backtest.
+
+Runtime data uses Docker named volumes (orb_data/orb_state/orb_reports).
+Code and config are copied into the image at build time — rebuild is required
+after any config.yaml / calendar / code change.
 
 Usage:
   ./scripts/apply_config.sh
   ./scripts/apply_config.sh --commit --push --test
-  ./scripts/apply_config.sh --rebuild
   ./scripts/apply_config.sh --no-backtest
 
 Flags:
   --commit      commit config, calendar, lock, review pack if dirty
   --push        git push HEAD + rules-lock tag
   --test        run pytest suite in Docker
-  --rebuild     docker compose build (default is restart only; YAML is bind-mounted)
   --no-backtest skip history backtest + verdict (default: run them)
   --help        show this help
 EOF
@@ -53,7 +53,9 @@ for arg in "$@"; do
     --commit) DO_COMMIT=1 ;;
     --push) DO_PUSH=1 ;;
     --test) DO_TEST=1 ;;
-    --rebuild) DO_REBUILD=1 ;;
+    --rebuild)
+      # Kept for backward compatibility; rebuild is always performed.
+      ;;
     --no-backtest) DO_BACKTEST=0 ;;
     -h|--help)
       usage
@@ -76,58 +78,72 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Computing config hash (config.yaml + calendar_events.csv)"
+echo "==> Building image (bakes config/src/scripts/tests/.streamlit)"
+docker compose build
+
+echo "==> Computing factory config hash from image (not locked overlay)"
 NEW_HASH="$(
   docker compose run --rm --no-deps dashboard \
-    python -c "from orb_pullback.config import config_hash; print(config_hash(), end='')"
+    python -c "from orb_pullback.config import config_hash; print(config_hash(source='factory'), end='')"
 )"
 TAG="rules-lock-${NEW_HASH}"
 echo "    hash=${NEW_HASH}"
 echo "    tag=${TAG}"
 
-OLD_HASH=""
-if [[ -f state/rules_lock.json ]]; then
-  OLD_HASH="$(python -c "import json; print(json.load(open('state/rules_lock.json'))['config_hash'])" 2>/dev/null || true)"
-fi
-if [[ -n "${OLD_HASH}" && "${OLD_HASH}" != "${NEW_HASH}" ]]; then
-  echo "==> WARNING: config hash changed (${OLD_HASH} -> ${NEW_HASH})"
+echo "==> Checking previous lock in volume (if any)"
+VOID_REASON="$(
+  docker compose run --rm --no-deps dashboard \
+    python -c "
+from orb_pullback.config import (
+    read_rules_lock, config_hash, calendar_hash, calendar_path, lock_date_et, load_config,
+)
+lock = read_rules_lock()
+if not lock:
+    print('', end='')
+else:
+    reasons = []
+    old = str(lock.get('config_hash', ''))
+    new = config_hash(source='factory')
+    if old and old != new:
+        reasons.append(f'config hash {old} -> {new}')
+    through = lock_date_et(lock)
+    stored = lock.get('calendar_hash_through_lock')
+    if through is not None and stored:
+        cur = calendar_hash(through, calendar_path(load_config(source='factory')))
+        if stored != cur:
+            reasons.append(f'calendar rows <= {through} changed')
+    print('; '.join(reasons), end='')
+"
+)"
+if [[ -n "${VOID_REASON}" ]]; then
+  echo "==> WARNING: ${VOID_REASON}"
   echo "    Forward sample is VOID under §9.2 — archiving forward journals + annotations."
   docker compose run --rm --no-deps dashboard \
     python -c "from orb_pullback.report.artifacts import archive_voided_forward_sample; print('\n'.join(archive_voided_forward_sample()) or '    (nothing to archive)')"
 fi
 
-echo "==> Writing state/rules_lock.json"
-docker compose run --rm --no-deps dashboard python scripts/lock_rules.py >/dev/null
+echo "==> Promoting factory → locked_config.yaml and writing rules_lock.json"
+docker compose run --rm --no-deps dashboard python scripts/lock_rules.py --from-factory >/dev/null
 
-if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
-  echo "==> Creating annotated git tag ${TAG}"
-  git tag -a "${TAG}" -m "ORB-Pullback rules lock config_hash=${NEW_HASH}"
-else
-  echo "==> Tag ${TAG} already exists"
-fi
-
-if [[ "${DO_REBUILD}" -eq 1 ]]; then
-  echo "==> docker compose up -d --build"
-  docker compose up -d --build
-else
-  echo "==> docker compose up -d && restart (config is bind-mounted)"
-  docker compose up -d
-  docker compose restart dashboard live
-fi
+echo "==> docker compose up -d (named volumes only)"
+docker compose up -d
 
 if [[ "${DO_TEST}" -eq 1 ]]; then
-  echo "==> pytest"
+  echo "==> pytest (conftest isolates state/reports away from volumes)"
   docker compose run --rm --no-deps dashboard python -m pytest tests/ -q --tb=line
 fi
 
 if [[ "${DO_BACKTEST}" -eq 1 ]]; then
-  echo "==> history backtest (MNQ + MES → reports/, Review pack)"
+  echo "==> history backtest (MNQ + MES → volume reports/, Review pack)"
   docker compose run --rm --no-deps dashboard python -m orb_pullback.backtest
   echo "==> §9 verdict"
   docker compose run --rm --no-deps dashboard python -m orb_pullback.report.verdict || true
-  echo "==> restart dashboard (refresh bind-mounted reports)"
+  echo "==> restart dashboard (refresh reports from volume)"
   docker compose restart dashboard
 fi
+
+echo "==> Syncing git-tracked runtime files volume → host"
+./scripts/sync_runtime_to_host.sh
 
 if [[ "${DO_COMMIT}" -eq 1 ]]; then
   echo "==> Committing config + lock + review pack (if dirty)"
@@ -149,6 +165,14 @@ EOF
   fi
 fi
 
+# Tag AFTER commit so the tag points at the locked rules commit.
+if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
+  echo "==> Creating annotated git tag ${TAG} (after commit)"
+  git tag -a "${TAG}" -m "ORB-Pullback rules lock config_hash=${NEW_HASH}"
+else
+  echo "==> Tag ${TAG} already exists"
+fi
+
 if [[ "${DO_PUSH}" -eq 1 ]]; then
   echo "==> git push"
   git push origin HEAD
@@ -165,4 +189,5 @@ if [[ "${DO_BACKTEST}" -eq 1 ]]; then
   echo "  History/Review refreshed from backtest"
 fi
 echo
-echo "Note: any rule/param/calendar change voids the forward sample."
+echo "Note: any rule/param change or edit to past calendar rows voids the forward sample."
+echo "Note: edit config on host, then re-run this script (image rebuild is required)."

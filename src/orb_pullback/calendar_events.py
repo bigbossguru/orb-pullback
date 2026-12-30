@@ -41,8 +41,9 @@ def expiration_week_dates(year: int) -> set[date]:
 
 
 def load_calendar(path: str | Path | None = None) -> list[CalendarEvent]:
-    cfg = load_config()
-    csv_path = Path(path) if path else Path(cfg["data"]["calendar_csv"])
+    from orb_pullback.config import calendar_path
+
+    csv_path = Path(path) if path else calendar_path()
     df = pd.read_csv(csv_path)
     events: list[CalendarEvent] = []
     for row in df.itertuples(index=False):

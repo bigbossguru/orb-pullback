@@ -1,4 +1,4 @@
-"""Shared synthetic session builders for critical tests."""
+"""Shared synthetic session builders and filesystem isolation for tests."""
 
 from __future__ import annotations
 
@@ -9,6 +9,30 @@ import pandas as pd
 import pytest
 
 ET = ZoneInfo("America/New_York")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_dirs(tmp_path, monkeypatch):
+    """
+    Keep tests from touching Docker volume reports/state/data.
+
+    chdir into a temp tree so relative paths.reports_dir / data dirs stay local,
+    and symlink project config/ so calendar CSV still resolves.
+    """
+    from orb_pullback.config import project_root
+
+    state = tmp_path / "state"
+    reports = tmp_path / "reports"
+    data = tmp_path / "data"
+    state.mkdir()
+    reports.mkdir()
+    data.mkdir()
+    cfg_link = tmp_path / "config"
+    if not cfg_link.exists():
+        cfg_link.symlink_to(project_root() / "config", target_is_directory=True)
+    monkeypatch.setenv("ORB_STATE_DIR", str(state))
+    monkeypatch.chdir(tmp_path)
+    yield
 
 
 def make_session(

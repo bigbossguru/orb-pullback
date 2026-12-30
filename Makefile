@@ -1,15 +1,19 @@
 # ORB-Pullback local ops (Git Bash / make).
 #
-#   make clean   — remove caches and accidental junk dirs
-#   make apply   — full config apply: rebuild, test, backtest, commit, push
+#   make clean            — remove caches and accidental junk dirs
+#   make volumes-migrate  — copy host data/state/reports into Docker named volumes
+#   make volumes-sync     — copy rules_lock + review pack from volumes to host (for git)
+#   make apply            — full config apply: rebuild image, test, backtest, commit, push
 
-.PHONY: help clean apply
+.PHONY: help clean apply volumes-migrate volumes-sync
 
 help:
 	@echo "Targets:"
-	@echo "  make clean  - remove __pycache__, pytest cache, egg-info, path-glitch dirs (*;C)"
-	@echo "  make apply  - ./scripts/apply_config.sh --rebuild --test --commit --push"
-	@echo "                (relock, Docker rebuild, pytest, history backtest, commit+push)"
+	@echo "  make clean            - remove __pycache__, pytest cache, egg-info, path-glitch dirs (*;C)"
+	@echo "  make volumes-migrate  - seed Docker volumes from host ./data ./state ./reports (once)"
+	@echo "  make volumes-sync     - export rules_lock + review pack from volumes to host"
+	@echo "  make apply            - ./scripts/apply_config.sh --test --commit --push"
+	@echo "                          (always rebuilds image; config/src baked at build time)"
 
 clean:
 	@echo "==> Removing Python / test caches"
@@ -20,5 +24,11 @@ clean:
 	@find . -maxdepth 1 -type d -name '*;C' -exec rm -rf {} +
 	@echo "==> Done."
 
+volumes-migrate:
+	./scripts/migrate_host_to_volumes.sh
+
+volumes-sync:
+	./scripts/sync_runtime_to_host.sh
+
 apply:
-	./scripts/apply_config.sh --rebuild --test --commit --push
+	./scripts/apply_config.sh --test --commit --push

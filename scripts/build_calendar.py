@@ -110,6 +110,18 @@ SHORT = [
     ("2026-12-24", "Christmas Eve equity index close 12:15 CT", "https://www.cmegroup.com/trading-hours"),
     ("2026-12-25", "Christmas Day closed", "https://www.cmegroup.com/trading-hours"),
     ("2027-01-01", "New Year's Day closed", "https://www.cmegroup.com/trading-hours"),
+    ("2027-01-18", "MLK Day equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-02-15", "Presidents Day equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-03-26", "Good Friday equity index closed", "https://www.cmegroup.com/trading-hours"),
+    ("2027-05-31", "Memorial Day equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-06-18", "Juneteenth observed equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-06-19", "Juneteenth (Saturday)", "https://www.cmegroup.com/trading-hours"),
+    ("2027-07-05", "Independence Day observed equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-09-06", "Labor Day equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-11-25", "Thanksgiving equity index halt 12:00 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-11-26", "Day after Thanksgiving equity index close 12:15 CT", "https://www.cmegroup.com/trading-hours"),
+    ("2027-12-24", "Christmas Day observed equity index closed", "https://www.cmegroup.com/trading-hours"),
+    ("2027-12-25", "Christmas Day (Saturday)", "https://www.cmegroup.com/trading-hours"),
 ]
 
 FED = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"

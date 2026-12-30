@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from orb_pullback.calendar_events import CalendarEvent, EventCalendar
 from orb_pullback.live.guards import (
     apply_live_entry_guards,
     calendar_is_current,
+    entries_cutover_ts,
     mark_drawdown_warn,
     should_latch_outage,
 )
@@ -29,12 +31,12 @@ def _ctx(**kwargs) -> DayContext:
     return DayContext(**base)  # type: ignore[arg-type]
 
 
-def test_stale_latches_and_blocks_even_after_bars_resume() -> None:
+def test_stale_latch_sticks_after_bars_resume_without_blocking_simulation() -> None:
     state = LiveState(session_date="2026-12-30", gap_block_entries=False, outage_latch=False)
     assert should_latch_outage(stale=True, missing_closed=False) is True
     state.outage_latch = True
     state.gap_block_entries = True
-    # Bars resume: missing cleared, but latch stays — entries still blocked.
+    # Bars resume: missing cleared, but latch stays — new entries still cut off.
     ctx, reason = apply_live_entry_guards(
         _ctx(),
         state,
@@ -43,8 +45,10 @@ def test_stale_latches_and_blocks_even_after_bars_resume() -> None:
         missing_closed=False,
     )
     assert state.outage_latch is True
-    assert ctx.trade_allowed is False
-    assert "outage" in reason or "stale" in reason or "gap" in reason
+    # The day must still be simulated so open positions survive.
+    assert ctx.trade_allowed is True
+    assert reason == "outage_latch"
+    assert entries_cutover_ts(state) is not None
 
 
 def test_volumes_unreliable_blocks_entries() -> None:
@@ -121,3 +125,37 @@ def test_mark_drawdown_warn_10r() -> None:
     marked = [t for t in trades if "DD_WARN_10R" in (t.marked or "")]
     assert marked, "expected DD_WARN_10R once drawdown from peak reaches 10R"
     assert "DD_WARN_10R" in (trades[-1].marked or "")
+
+
+ET = ZoneInfo("America/New_York")
+
+
+def _guard(state: LiveState, ctx: DayContext, now: datetime, **kwargs) -> None:
+    flags = dict(volumes_unreliable=False, stale_now=False, missing_closed=False)
+    apply_live_entry_guards(ctx, state, now=now, **{**flags, **kwargs})
+
+
+def test_cutover_is_first_unseen_bar_and_fixed_at_first_latch() -> None:
+    state = LiveState(last_closed_5m="2026-12-30T10:00:00-05:00")
+    _guard(state, _ctx(), datetime(2026, 12, 30, 10, 5, tzinfo=ET))
+    assert entries_cutover_ts(state) is None and state.outage_latch_since is None
+
+    first = datetime(2026, 12, 30, 10, 26, tzinfo=ET)
+    _guard(state, _ctx(), first, stale_now=True)
+    state.last_closed_5m = "2026-12-30T10:40:00-05:00"
+    _guard(state, _ctx(), datetime(2026, 12, 30, 10, 55, tzinfo=ET), stale_now=True)
+
+    assert state.outage_latch_since == first.isoformat()
+    assert entries_cutover_ts(state) == datetime(2026, 12, 30, 10, 5, tzinfo=ET)
+
+
+def test_cutover_at_open_and_at_gap() -> None:
+    now = datetime(2026, 12, 30, 11, 0, tzinfo=ET)
+    nothing_seen = LiveState()
+    _guard(nothing_seen, _ctx(), now, stale_now=True)
+    assert entries_cutover_ts(nothing_seen) == datetime(2026, 12, 30, 9, 30, tzinfo=ET)
+
+    hole = datetime(2026, 12, 30, 10, 15, tzinfo=ET)
+    gapped = LiveState(last_closed_5m="2026-12-30T10:45:00-05:00")
+    _guard(gapped, _ctx(first_gap_ts=hole), now, missing_closed=True)
+    assert entries_cutover_ts(gapped) == hole

@@ -121,8 +121,12 @@ def write_section9_report(instrument: str = "MNQ", sample: str = "forward") -> P
 
 
 def main() -> None:
+    import os
+
     cfg = load_config()
-    for sample in ("history", "forward"):
+    explore = os.environ.get("ORB_EXPLORE_MODE", "").strip() in {"1", "true", "yes"}
+    samples = ("history",) if explore else ("history", "forward")
+    for sample in samples:
         for inst in cfg["instruments"]:
             if sample == "forward" and inst != "MNQ":
                 continue

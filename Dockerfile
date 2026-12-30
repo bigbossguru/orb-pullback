@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/appuser
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 appuser \
     && useradd --uid 1000 --gid appuser --create-home appuser
@@ -23,11 +23,16 @@ COPY src ./src
 COPY scripts ./scripts
 COPY config ./config
 COPY tests ./tests
+COPY .streamlit ./.streamlit
 
 RUN pip install -e . \
     && mkdir -p /app/data/cache/yfinance /app/data/candles /app/state /app/reports \
+    && sed -i 's/\r$//' /app/scripts/docker_entrypoint.sh \
+    && chmod +x /app/scripts/docker_entrypoint.sh \
     && chown -R appuser:appuser /app /home/appuser
 
-USER appuser
+# Entrypoint runs as root briefly to chown volumes, then gosu → appuser.
+USER root
+ENTRYPOINT ["/app/scripts/docker_entrypoint.sh"]
 
 EXPOSE 8501

@@ -33,6 +33,9 @@ class LiveState:
     gap_block_entries: bool = False
     # Sticks for the session after stale feed or grid hole (§8.3); not cleared by bar resume alone.
     outage_latch: bool = False
+    # When the latch first fired, and the signal time from which entries are refused.
+    outage_latch_since: str | None = None
+    outage_entry_cutover: str | None = None
     marked_for_review: list[str] = field(default_factory=list)
     live_vs_recalc_diffs: list[dict[str, Any]] = field(default_factory=list)
     last_candle_topup: str | None = None

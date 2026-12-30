@@ -20,23 +20,18 @@ MONTH_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
 
 
 def front_month_yahoo(symbol_root: str, d: date) -> str:
-    """Best-effort front contract ticker e.g. MNQH26.CME for search of roll day."""
-    # Choose next quarterly month on/after d
-    year, month = d.year, d.month
-    quarters = [3, 6, 9, 12]
-    q = next((m for m in quarters if date(year, m, 1) >= date(year, month, 1)), None)
-    if q is None:
-        year += 1
-        q = 3
-    # if past 3rd Friday of this quarter, roll to next
-    if d > third_friday(year, q):
-        idx = quarters.index(q)
-        if idx == 3:
+    """Contract ticker (e.g. MNQH27.CME) to compare the continuous series against (§3.3).
+
+    From Monday of expiry week this is the NEW (next quarterly) contract, not the
+    expiring one; before that it is the current quarterly contract.
+    """
+    year = d.year
+    month = next(m for m in MONTH_CODES if m >= d.month)
+    if d >= third_friday(year, month) - timedelta(days=4):
+        month = month % 12 + 3
+        if month == 3:
             year += 1
-            q = 3
-        else:
-            q = quarters[idx + 1]
-    code = MONTH_CODES[q]
+    code = MONTH_CODES[month]
     yy = year % 100
     root = "MNQ" if symbol_root.upper() == "MNQ" else "MES"
     return f"{root}{code}{yy:02d}.CME"
