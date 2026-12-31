@@ -18,13 +18,10 @@ data/candles/**/*.csv
 !data/cache/.gitkeep
 state/*
 !state/.gitkeep
-!state/rules_lock.json
 reports/*
 !reports/.gitkeep
-!reports/manual_review_pack.json
-!reports/manual_review_pack.md
 
-# Git Bash / MSYS path-conversion junk (./data:/app/data → data;C)
+# Git Bash / MSYS path-conversion junk
 *;C/
 
 # IDE / OS
@@ -37,6 +34,5 @@ Thumbs.db
 .superpowers/
 .worktrees/
 
-# Secrets (none expected; keep habit)
 .env
 *.pem

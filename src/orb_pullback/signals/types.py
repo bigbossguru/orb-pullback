@@ -1,4 +1,4 @@
-"""Shared signal/execution result types."""
+"""Signal/setup dataclasses."""
 
 from __future__ import annotations
 
@@ -12,42 +12,52 @@ Side = Literal["long", "short"]
 @dataclass
 class Reject:
     date: date
-    stage: str
+    symbol: str
     reason: str
+    stage: str
+    side: Side | None = None
     detail: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
-class Setup:
+class Signal:
     date: date
+    symbol: str
     side: Side
-    impulse_time: datetime
-    signal_time: datetime
+    impulse_ts: datetime
+    signal_ts: datetime
     orh: float
     orl: float
     mid: float
-    width: float
+    w: float
+    stop_price: float
     entry_stop: float  # buy stop or sell stop
-    stop: float
-    atr: float
+    profile_id: str
 
 
 @dataclass
-class Trade:
+class TradeResult:
     date: date
+    symbol: str
     side: Side
     orh: float
     orl: float
-    entry_time: datetime
+    mid: float
+    w: float
+    entry_ts: datetime
     entry_price: float
-    stop: float
-    take: float
-    exit_time: datetime
+    stop_price: float
+    take_price: float
+    exit_ts: datetime
     exit_price: float
     exit_reason: str
     contracts: int
     pnl_dollars: float
     r_multiple: float
-    event_source: Literal["1m", "5m"]
-    marked: str = ""
-    setup: Setup | None = None
+    profile_id: str
+    commission: float = 0.0
+    drawdown_warn: bool = False
+    impulse_ts: datetime | None = None
+    signal_ts: datetime | None = None
+    fill_bars: str = ""  # timeframe that decided the event order: 1m, 5m or mixed
+    note: str = ""

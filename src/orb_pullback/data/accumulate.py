@@ -1,141 +1,67 @@
-"""Persist every available Yahoo session locally (no duplicates, mark gaps)."""
+"""Download candles from Yahoo in batches and merge them into the local store without duplicates."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from collections.abc import Collection
 
 import pandas as pd
 
-from orb_pullback.calendar_events import EventCalendar
-from orb_pullback.config import load_config
-from orb_pullback.data.loader import fetch_instrument_bars
-from orb_pullback.data.roll import detect_roll_for_session
-from orb_pullback.data.session import ET, align_to_grid, ensure_et_index, filter_rth
-from orb_pullback.data.store import list_saved_dates, load_session, save_session
+from orb_pullback.config import is_futures
+from orb_pullback.data.loader import fetch_intraday
+from orb_pullback.data.session import filter_eth, filter_rth
+from orb_pullback.data.store import load_bars, merge_bars, save_bars
 
 log = logging.getLogger(__name__)
 
+HISTORY = {5: "60d", 1: "7d"}  # Yahoo limits
+RECENT = {5: "7d", 1: "7d"}  # not "5d": Yahoo returns nothing for futures with it
 
-def _today_et() -> date:
-    return datetime.now(tz=ET).date()
+
+def _rescale_split(old: pd.DataFrame, new: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """Yahoo restates history after a split; bring the stored candles to the new scale."""
+    common = old.index.intersection(new.index)
+    if len(common) < 10:
+        return old
+    ratio = float((new.loc[common, "close"] / old.loc[common, "close"]).median())
+    if 0.8 < ratio < 1.25:
+        return old
+    log.warning("%s: split detected, stored candles rescaled by %.4f", symbol, ratio)
+    out = old.astype(float)
+    out[["open", "high", "low", "close"]] *= ratio
+    out["volume"] /= ratio
+    return out
 
 
-def _save_merged(
-    instrument: str,
-    interval: str,
-    session_date: date,
-    bars: pd.DataFrame,
-    missing: list | None = None,
-) -> None:
+def refresh_symbols(
+    symbols: Collection[str], cfg: dict, *, minutes: Collection[int] = (5, 1), full: bool = False
+) -> list[str]:
+    """Update 5m and/or 1m candles. Returns symbols Yahoo had nothing for (also logged).
+
+    Asks for a short window when the store is recent and for all Yahoo keeps otherwise.
     """
-    Save the union of saved and fetched bars; fetched values win on overlap.
-
-    A partial Yahoo re-fetch must never shrink a session already on disk.
-    """
-    old = load_session(instrument, interval, session_date)
-    if old is not None and not old.empty:
-        bars = pd.concat(
-            [old.drop(columns="missing_flag", errors="ignore"), ensure_et_index(bars).dropna(subset=["close"])]
-        )
-        bars = bars[~bars.index.duplicated(keep="last")].sort_index()
-        missing = [ts for ts in missing or [] if ts not in bars.index]
-    save_session(instrument, interval, session_date, bars, missing)
-
-
-def persist_session_bars(instrument: str, session_date: date, *, overwrite: bool = False) -> bool:
-    """Fetch one RTH session from Yahoo and write parquet. Returns True if saved."""
-    if not overwrite:
-        existing = load_session(instrument, "5m", session_date)
-        if existing is not None and not existing.dropna(subset=["close"]).empty:
-            return False
-
-    df5 = fetch_instrument_bars(instrument, "5m", session_date, session_date)
-    day5 = filter_rth(df5, session_date)
-    if day5.dropna(subset=["close"]).empty:
-        return False
-
-    aligned, missing = align_to_grid(day5, session_date)
-    present = aligned.dropna(subset=["close"])
-    if present.empty:
-        return False
-
-    _save_merged(instrument, "5m", session_date, present, missing)
-
-    df1 = fetch_instrument_bars(instrument, "1m", session_date, session_date)
-    day1 = filter_rth(df1, session_date, bar_minutes=1)
-    if not day1.empty:
-        _save_merged(instrument, "1m", session_date, day1)
-
-    log.info(
-        "saved %s %s (5m bars=%s missing=%s 1m=%s)",
-        instrument,
-        session_date,
-        len(present),
-        len(missing),
-        len(day1),
-    )
-    return True
-
-
-def accumulate_available(
-    instrument: str,
-    *,
-    lookback_calendar_days: int | None = None,
-    overwrite_unlocked: bool = False,
-    is_locked: Callable[[date], bool] | None = None,
-) -> list[date]:
-    """
-    Pull the Yahoo-available window and save any session not yet on disk.
-
-    Yahoo 5m ≈ 60d, 1m ≈ 30d — call this regularly so each new session is kept.
-    When overwrite_unlocked=True, rewrite sessions that are not forward-locked
-    (partial intraday saves get completed after the session).
-    """
-    cfg = load_config()
-    today = _today_et()
-    if lookback_calendar_days is None:
-        lookback_calendar_days = 60
-    start = max(date.fromisoformat(cfg["data"]["history_start"]), today - timedelta(days=lookback_calendar_days))
-
-    df5 = fetch_instrument_bars(instrument, "5m", start, today)
-    if df5.empty:
-        return []
-
-    saved_before = set(list_saved_dates(instrument, "5m"))
-    cal = EventCalendar()
-    written: list[date] = []
-
-    for d in sorted({ts.date() for ts in df5.index}):
-        day5 = filter_rth(df5, d)
-        if day5.dropna(subset=["close"]).empty:
-            continue
-        locked = bool(is_locked(d)) if is_locked is not None else False
-        if d in saved_before and not overwrite_unlocked:
-            continue
-        if d in saved_before and overwrite_unlocked and locked:
-            continue
-
-        aligned, missing = align_to_grid(day5, d)
-        present = aligned.dropna(subset=["close"])
-        if present.empty:
-            continue
-        if missing:
-            cal.mark_missing_bars(d)
-        if detect_roll_for_session(instrument, d, day5):
-            cal.mark_roll_day(d)
-        _save_merged(instrument, "5m", d, present, missing)
-        written.append(d)
-
-    # 1m for recent window only
-    start_1m = max(start, today - timedelta(days=29))
-    df1 = fetch_instrument_bars(instrument, "1m", start_1m, today)
-    for d in written:
-        if d < start_1m:
-            continue
-        day1 = filter_rth(df1, d, bar_minutes=1)
-        if not day1.empty:
-            _save_merged(instrument, "1m", d, day1)
-
-    return written
+    missing: set[str] = set()
+    now = pd.Timestamp.now(tz="UTC")
+    for m in minutes:
+        by_period: dict[str, list[str]] = {}
+        for s in symbols:
+            old = load_bars(s, f"{m}m_eth", cfg=cfg)
+            recent = not full and not old.empty and now - old.index[-1] < pd.Timedelta(days=4)
+            by_period.setdefault(RECENT[m] if recent else HISTORY[m], []).append(s)
+        for period, group in by_period.items():
+            for s, new in fetch_intraday(group, m, period, cfg).items():
+                if new.empty:
+                    missing.add(s)
+                    continue
+                futures = is_futures(cfg, s)
+                # 17:00-18:00 is the CME maintenance break; stocks simply keep all extended hours.
+                for kind, part in (("rth", filter_rth(new, cfg)), ("eth", filter_eth(new, cfg) if futures else new)):
+                    if part.empty:
+                        continue
+                    old = load_bars(s, f"{m}m_{kind}", cfg=cfg)
+                    if not futures and not old.empty:
+                        old = _rescale_split(old, part, s)
+                    save_bars(s, f"{m}m_{kind}", merge_bars(old, part), cfg=cfg)
+    if missing:
+        log.warning("Yahoo returned no data for: %s", ", ".join(sorted(missing)))
+    return sorted(missing)

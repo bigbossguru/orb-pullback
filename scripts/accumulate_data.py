@@ -1,57 +1,65 @@
-"""Fetch and accumulate MNQ/MES 5m+1m candles from Yahoo Finance."""
+#!/usr/bin/env python3
+"""Download and store candles: futures plus every stock that was in a weekly top-N of the history."""
 
 from __future__ import annotations
 
+import argparse
+import logging
 import sys
 from datetime import date, timedelta
 
-from orb_pullback.calendar_events import EventCalendar
 from orb_pullback.config import load_config
-from orb_pullback.data.accumulate import accumulate_available
-from orb_pullback.data.quality import check_session
-from orb_pullback.data.session import filter_rth
-from orb_pullback.data.store import list_saved_dates, load_session
+from orb_pullback.data.accumulate import refresh_symbols
+from orb_pullback.data.calendars import calendar_problem, refresh_earnings
+from orb_pullback.data.universe import (
+    ensure_equity_instruments,
+    equity_top,
+    futures_symbols,
+    refresh_screen,
+    refresh_universe_csv,
+    screen_is_fresh,
+    survivor_bias_disclaimer,
+)
+
+log = logging.getLogger("accumulate")
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--refresh-universe", action="store_true", help="download the S&P 500 and Nasdaq-100 lists again")
+    p.add_argument("--futures-only", action="store_true")
+    args = p.parse_args()
+
     cfg = load_config()
-    cal = EventCalendar()
-    if not cal.has_news_calendar():
-        print("STOP: calendar missing CPI/NFP/FOMC — paper trading would be disabled")
-        return 2
+    today = date.today()
+    if args.refresh_universe:
+        path, n = refresh_universe_csv(cfg)
+        log.info("Candidates: %s symbols in %s", n, path)
+    cfg = ensure_equity_instruments(cfg)
+    problem = calendar_problem(cfg, today)
+    if problem:
+        log.error(problem)
 
-    unreliable = False
-    for instrument in cfg["instruments"]:
-        print(f"Accumulating {instrument}...")
-        written = accumulate_available(instrument, lookback_calendar_days=60, overwrite_unlocked=False)
-        print(f"  newly written: {len(written)} -> {written[-5:] if written else []}")
-        dates = list_saved_dates(instrument, "5m")
-        print(f"  saved 5m sessions: {len(dates)}")
-        print(f"  saved 1m sessions: {len(list_saved_dates(instrument, '1m'))}")
-        checked = 0
-        for d in reversed(dates):
-            df5 = load_session(instrument, "5m", d)
-            df1 = load_session(instrument, "1m", d)
-            if df5 is None or filter_rth(df5, d).dropna(subset=["close"]).empty:
-                continue
-            q = check_session(df5, d, df1)
-            checked += 1
-            if q.volumes_unreliable:
-                unreliable = True
-                print(f"  VOLUME UNRELIABLE on {d}: {q.notes}")
-            if q.missing_5m:
-                print(f"  missing bars {d}: {len(q.missing_5m)}")
-            if checked >= 8:
-                break
-        if checked == 0:
-            print("  no RTH sessions with bars to quality-check")
+    symbols = futures_symbols(cfg)
+    if not args.futures_only:
+        log.info(survivor_bias_disclaimer())
+        if not screen_is_fresh(cfg, today):
+            log.info("Ranking data for %s symbols", refresh_screen(cfg))
+        weeks = [today - timedelta(weeks=i) for i in range(12)]  # Yahoo keeps about 60 sessions of 5m
+        stocks = list(dict.fromkeys(s for w in weeks for s in equity_top(cfg, w)))
+        log.info("Stocks in a weekly top-N over the last 12 weeks: %s", len(stocks))
+        unknown = refresh_earnings(stocks, cfg)
+        if unknown:
+            log.warning("Earnings dates unknown, not traded: %s", ", ".join(unknown))
+        symbols += stocks
 
-    if unreliable:
-        print("STOP: volumes unreliable — OR/avg volume filters depend on them")
-        return 1
-    print("Accumulation OK")
-    return 0
+    log.info("Downloading %s symbols", len(symbols))
+    missing = refresh_symbols(symbols, cfg)
+    log.info("Done, without data: %s", len(missing))
+    return 1 if set(missing) & set(futures_symbols(cfg)) else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

@@ -1,107 +1,115 @@
-"""Performance metrics and bootstrap CI for expectancy in R."""
+"""Spec section 9 metrics."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+import pandas as pd
 
-from orb_pullback.signals.types import Trade
+from orb_pullback.config import is_futures
 
-
-@dataclass
-class Metrics:
-    n: int
-    win_rate: float
-    expectancy_r: float
-    ci_low: float
-    ci_high: float
-    profit_factor: float
-    max_dd_r: float
-    max_loss_streak: int
-    total_r: float
-    total_dollars: float
-
-
-def _drawdown_r(rs: list[float]) -> float:
-    peak = 0.0
-    equity = 0.0
-    max_dd = 0.0
-    for r in rs:
-        equity += r
-        peak = max(peak, equity)
-        max_dd = max(max_dd, peak - equity)
-    return max_dd
+EMPTY = {
+    "n": 0,
+    "n_independent": 0,
+    "win_rate": None,
+    "expectancy_r": None,
+    "expectancy_ci": None,
+    "profit_factor": None,
+    "max_drawdown_r": None,
+    "max_loss_streak": None,
+    "total_r": None,
+    "total_pnl": None,
+}
 
 
-def _loss_streak(rs: list[float]) -> int:
-    best = cur = 0
-    for r in rs:
-        if r < 0:
-            cur += 1
-            best = max(best, cur)
-        else:
-            cur = 0
-    return best
+def chronological(trades: pd.DataFrame) -> pd.DataFrame:
+    """Order by exit time: R curve, drawdown and streaks depend on it."""
+    if trades.empty or "exit_ts" not in trades.columns:
+        return trades
+    ts = pd.to_datetime(trades["exit_ts"], utc=True, errors="coerce", format="ISO8601")
+    return trades.loc[ts.sort_values(kind="stable").index]
 
 
-def bootstrap_mean_ci(
-    values: list[float],
-    samples: int = 10_000,
-    seed: int = 42,
-    alpha: float = 0.05,
-) -> tuple[float, float]:
-    if not values:
-        return float("nan"), float("nan")
-    rng = np.random.default_rng(seed)
-    arr = np.asarray(values, dtype=float)
-    means = np.empty(samples, dtype=float)
-    n = len(arr)
-    for i in range(samples):
-        means[i] = rng.choice(arr, size=n, replace=True).mean()
-    low = float(np.quantile(means, alpha / 2))
-    high = float(np.quantile(means, 1 - alpha / 2))
-    return low, high
+def independent_key(trades: pd.DataFrame, cfg: dict) -> pd.Series:
+    """Same key = same bet: one index (ES and MES, NQ and MNQ) or one stock on one day."""
+    index = trades["symbol"].map(lambda s: cfg["instruments"].get(s, {}).get("index", s))
+    return trades["date"].astype(str) + "|" + index
 
 
-def compute_metrics(trades: list[Trade], samples: int = 10_000, seed: int = 42) -> Metrics:
-    rs = [t.r_multiple for t in trades]
-    dollars = [t.pnl_dollars for t in trades]
-    n = len(rs)
-    if n == 0:
-        return Metrics(0, 0, 0, float("nan"), float("nan"), 0, 0, 0, 0, 0)
-    wins = [r for r in rs if r > 0]
-    losses = [r for r in rs if r <= 0]
-    gross_win = sum(wins)
-    gross_loss = abs(sum(losses))
-    pf = gross_win / gross_loss if gross_loss > 0 else float("inf") if gross_win > 0 else 0.0
-    e = float(np.mean(rs))
-    lo, hi = bootstrap_mean_ci(rs, samples=samples, seed=seed)
-    return Metrics(
-        n=n,
-        win_rate=len(wins) / n,
-        expectancy_r=e,
-        ci_low=lo,
-        ci_high=hi,
-        profit_factor=pf,
-        max_dd_r=_drawdown_r(rs),
-        max_loss_streak=_loss_streak(rs),
-        total_r=float(sum(rs)),
-        total_dollars=float(sum(dollars)),
+def asset_class(symbol: str, cfg: dict) -> str:
+    return "futures" if symbol in cfg["instruments"] and is_futures(cfg, symbol) else "equities"
+
+
+def compute_metrics(
+    trades: pd.DataFrame,
+    *,
+    key: pd.Series | None = None,
+    bootstrap_samples: int = 10000,
+    bootstrap_seed: int = 42,
+    ci: float = 0.95,
+) -> dict[str, Any]:
+    """`key` marks trades that are not independent; the interval resamples whole groups of them."""
+    if trades is None or trades.empty:
+        return dict(EMPTY)
+    trades = chronological(trades)
+    r = trades["r_multiple"].astype(float).to_numpy()
+    gain, loss = float(r[r > 0].sum()), float(-r[r < 0].sum())
+    equity = np.cumsum(r)
+    peak = np.maximum(np.maximum.accumulate(equity), 0.0)  # the curve starts at 0R
+
+    streak = worst = 0
+    for x in r:
+        streak = streak + 1 if x < 0 else 0
+        worst = max(worst, streak)
+
+    groups = np.arange(len(r)) if key is None else pd.factorize(key.loc[trades.index])[0]
+    sums, sizes = np.bincount(groups, weights=r), np.bincount(groups)
+    k = len(sums)
+    band = None
+    if k >= 2:
+        pick = np.random.default_rng(bootstrap_seed).integers(0, k, size=(bootstrap_samples, k))
+        means = sums[pick].sum(axis=1) / sizes[pick].sum(axis=1)
+        lo, hi = np.quantile(means, [(1 - ci) / 2, (1 + ci) / 2])
+        band = (float(lo), float(hi))
+    return {
+        "n": len(r),
+        "n_independent": k,
+        "win_rate": float((r > 0).mean()),
+        "expectancy_r": float(r.mean()),
+        "expectancy_ci": band,
+        "profit_factor": gain / loss if loss > 0 else (float("inf") if gain > 0 else None),
+        "max_drawdown_r": float((peak - equity).max()),
+        "max_loss_streak": worst,
+        "total_r": float(r.sum()),
+        "total_pnl": float(trades["pnl_dollars"].astype(float).sum()) if "pnl_dollars" in trades else None,
+    }
+
+
+def metrics_from_cfg(trades: pd.DataFrame, cfg: dict) -> dict[str, Any]:
+    v = cfg["verdict"]
+    return compute_metrics(
+        trades,
+        key=independent_key(trades, cfg) if not trades.empty else None,
+        bootstrap_samples=int(v["bootstrap_samples"]),
+        bootstrap_seed=int(v["bootstrap_seed"]),
+        ci=float(v["bootstrap_ci"]),
     )
 
 
-def verdict(metrics: Metrics, cfg: dict) -> str:
-    need = int(cfg["verdict"]["min_forward_trades_mnq"])
-    if metrics.n < need:
-        return "Недостаточно данных"
-    ok = (
-        metrics.expectancy_r >= cfg["verdict"]["min_expectancy_r"]
-        and metrics.profit_factor >= cfg["verdict"]["min_profit_factor"]
-        and metrics.max_dd_r <= cfg["verdict"]["max_drawdown_r"]
-    )
-    if not ok:
-        return "Критерии не выполнены"
-    if metrics.ci_low <= 0:
-        return "Преимущество статистически не доказано"
-    return "Критерии выполнены"
+def flag_drawdown(trades: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Set `drawdown_warn` on the trade that first takes a curve the warning distance below its peak.
+
+    Futures and equities, and different profiles, are separate curves.
+    """
+    if trades.empty:
+        return trades
+    out = trades.copy()
+    out["drawdown_warn"] = False
+    warn = float(cfg["limits"]["drawdown_warn_r"])
+    for _, g in chronological(out).groupby([out["profile_id"], out["symbol"].map(lambda s: asset_class(s, cfg))]):
+        equity = g["r_multiple"].astype(float).cumsum()
+        hit = g.index[(equity.cummax().clip(lower=0) - equity) >= warn]
+        if len(hit):
+            out.loc[hit[0], "drawdown_warn"] = True
+    return out

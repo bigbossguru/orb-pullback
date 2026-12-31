@@ -1,8 +1,0 @@
-{
-  "config_hash": "e3ece32722ac0b15",
-  "calendar_hash_through_lock": "caa6661c4d5fc71a",
-  "tag": "rules-lock-e3ece32722ac0b15",
-  "locked_at_utc": "2026-12-30T14:02:21.602319+00:00",
-  "note": "Forward sample starts after this lock. Any rule change voids the sample.",
-  "source": "factory"
-}

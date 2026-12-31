@@ -1,1 +1,1 @@
-"""Delayed Yahoo paper-trading service."""
+"""Delayed Yahoo Finance paper trading service."""

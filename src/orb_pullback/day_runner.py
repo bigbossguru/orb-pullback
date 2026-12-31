@@ -1,322 +1,112 @@
-"""Shared single-day runner used by backtest, live, and post-session recalc."""
+"""Prepared candles of a symbol and one trading day: signals -> book. Shared by backtest and live."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date, datetime
-from typing import Any
+from dataclasses import dataclass
+from datetime import date
 
 import pandas as pd
 
-from orb_pullback.config import load_config
-from orb_pullback.execution.simulator import simulate_setup
-from orb_pullback.indicators.or_levels import OpeningRange
-from orb_pullback.signals.engine import DayContext, find_next_setup, prepare_day
-from orb_pullback.signals.types import Reject, Setup, Trade
+from orb_pullback.config import is_futures
+from orb_pullback.data.calendars import short_session_dates
+from orb_pullback.data.loader import build_daily_from_rth_5m
+from orb_pullback.data.roll import is_roll_blackout
+from orb_pullback.data.session import ensure_et_index, session_problem
+from orb_pullback.data.store import load_bars
+from orb_pullback.execution.simulator import SimResult, simulate
+from orb_pullback.risk.limits import Book, prioritize_signals
+from orb_pullback.signals.engine import generate_signals_for_day
+from orb_pullback.signals.types import Reject, Signal
 
 
 @dataclass
-class DayRunResult:
-    date: date
-    instrument: str
-    sample: str
-    day_filter_passed: bool = False
-    trade_allowed: bool = True
-    exclude_reason: str = ""
-    or_levels: OpeningRange | None = None
-    impulses: list[dict[str, Any]] = field(default_factory=list)
-    setups: list[Setup] = field(default_factory=list)
-    trades: list[Trade] = field(default_factory=list)
-    rejects: list[Reject] = field(default_factory=list)
-    atr: float | None = None
-    open_position: Trade | None = None
-    # Working order still active at end of available bars (live / cancelled mid-poll).
-    working_order: Setup | None = None
+class SymbolData:
+    """`complete`: full regular sessions (ATR). `eligible`: complete and outside the roll window (volumes)."""
 
-    def to_annotation(self) -> dict[str, Any]:
-        """JSON-serializable day annotation for the dashboard (no strategy recompute)."""
-        or_ = None
-        if self.or_levels is not None:
-            or_ = {
-                "orh": self.or_levels.orh,
-                "orl": self.or_levels.orl,
-                "width": self.or_levels.width,
-                "mid": self.or_levels.mid,
-                "volume": self.or_levels.volume,
-            }
-        return {
-            "date": self.date.isoformat(),
-            "instrument": self.instrument,
-            "sample": self.sample,
-            "day_filter_passed": self.day_filter_passed,
-            "trade_allowed": self.trade_allowed,
-            "exclude_reason": self.exclude_reason,
-            "atr": self.atr,
-            "or": or_,
-            "impulses": [
-                {
-                    "time": (i["time"].isoformat() if hasattr(i["time"], "isoformat") else str(i["time"])),
-                    "side": i["side"],
-                }
-                for i in self.impulses
-            ],
-            "setups": [
-                {
-                    "side": s.side,
-                    "impulse_time": s.impulse_time.isoformat(),
-                    "signal_time": s.signal_time.isoformat(),
-                    "entry_stop": s.entry_stop,
-                    "stop": s.stop,
-                    "orh": s.orh,
-                    "orl": s.orl,
-                    "mid": s.mid,
-                    "width": s.width,
-                }
-                for s in self.setups
-            ],
-            "trades": [
-                {
-                    "side": t.side,
-                    "entry_time": t.entry_time.isoformat(),
-                    "exit_time": t.exit_time.isoformat(),
-                    "entry_price": t.entry_price,
-                    "exit_price": t.exit_price,
-                    "stop": t.stop,
-                    "take": t.take,
-                    "exit_reason": t.exit_reason,
-                    "r_multiple": t.r_multiple,
-                    "pnl_dollars": t.pnl_dollars,
-                    "event_source": t.event_source,
-                    "marked": t.marked,
-                }
-                for t in self.trades
-            ],
-            "rejects": [
-                {"stage": r.stage, "reason": r.reason, "detail": r.detail}
-                for r in self.rejects
-            ],
-            "open_position": (
-                {
-                    "side": self.open_position.side,
-                    "entry_time": self.open_position.entry_time.isoformat(),
-                    "entry_price": self.open_position.entry_price,
-                    "stop": self.open_position.stop,
-                    "take": self.open_position.take,
-                    "marked": self.open_position.marked,
-                }
-                if self.open_position is not None
-                else None
-            ),
-        }
+    symbol: str
+    by_date: dict[date, pd.DataFrame]
+    problems: dict[date, str]
+    complete: set[date]
+    eligible: set[date]
+    daily: pd.DataFrame
+    bars_5_eth: pd.DataFrame
+    bars_1: dict[date, pd.DataFrame]
 
+    def trade_days(self, cfg: dict) -> list[date]:
+        """Every session after the warm-up, including unusable ones: the engine reports why."""
+        warm = int(cfg["warmup"]["eligible_sessions"])
+        full = sorted(self.complete)
+        return [d for d in sorted(self.by_date) if d > full[warm - 1]] if len(full) >= warm else []
 
-def _as_ts(ts: datetime | pd.Timestamp, idx: pd.DatetimeIndex) -> pd.Timestamp:
-    t = pd.Timestamp(ts)
-    if t.tzinfo is None and idx.tz is not None:
-        t = t.tz_localize(idx.tz)
-    elif t.tzinfo is not None and idx.tz is not None:
-        t = t.tz_convert(idx.tz)
-    return t
-
-
-def _bar_index_at_or_after(bars: pd.DataFrame, ts: datetime | pd.Timestamp) -> int:
-    t = _as_ts(ts, bars.index)
-    pos = bars.index.searchsorted(t, side="right")
-    return int(pos)
-
-
-def _gap_blocks_entry(first_gap: datetime | None, decision_ts: datetime, idx: pd.DatetimeIndex) -> bool:
-    """§3.2: if a candle was missing before the entry decision, no new entries."""
-    if first_gap is None:
-        return False
-    return _as_ts(first_gap, idx) <= _as_ts(decision_ts, idx)
-
-
-def _mark_gap(trade: Trade, first_gap: datetime | None, idx: pd.DatetimeIndex) -> None:
-    """Mark if a hole fell while the position was open."""
-    if first_gap is None:
-        return
-    g = _as_ts(first_gap, idx)
-    entry = _as_ts(trade.entry_time, idx)
-    exit_ = _as_ts(trade.exit_time, idx)
-    if entry <= g <= exit_ or (trade.exit_reason == "open" and g >= entry):
-        if "GAP" not in (trade.marked or ""):
-            trade.marked = (trade.marked + "|GAP_WHILE_OPEN").strip("|")
-
-
-def run_day(
-    *,
-    instrument: str,
-    session_date: date,
-    bars_5m: pd.DataFrame,
-    bars_1m: pd.DataFrame | None,
-    ctx: DayContext,
-    sample: str = "history",
-    max_trades: int | None = None,
-    stop_after_win: bool | None = None,
-    block_new_entries_at: datetime | None = None,
-    session_complete: bool = True,
-) -> DayRunResult:
-    """
-    Single shared state machine (§5.5 / §6.3):
-    flat → setup/order → position → flat.
-    After cancel, expiry, or exit, search resumes on the next 5m bar.
-
-    §3.2 gaps: block new entries only when a hole is at/before the decision bar;
-    manage open risk on available bars and mark; keep trades that closed before a hole.
-
-    `block_new_entries_at` (§8.3 live outage) refuses setups signaled at/after it.
-    `session_complete=False` leaves unfinished orders and positions working.
-    """
-    cfg = load_config()
-    inst = cfg["instruments"][instrument]
-    tick = float(inst["tick_size"])
-    point = float(inst["point_value"])
-    commission = float(cfg["costs"]["commission_per_contract_per_side"])
-    slip = int(cfg["costs"]["slippage_ticks"])
-    max_trades = max_trades if max_trades is not None else int(cfg["limits"]["max_trades_per_day"])
-    stop_after_win = (
-        stop_after_win
-        if stop_after_win is not None
-        else bool(cfg["limits"]["stop_after_winning_day"])
-    )
-
-    prepared = prepare_day(bars_5m, ctx)
-    out = DayRunResult(
-        date=session_date,
-        instrument=instrument,
-        sample=sample,
-        day_filter_passed=prepared.day_filter_passed,
-        trade_allowed=ctx.trade_allowed,
-        exclude_reason=ctx.exclude_reason,
-        or_levels=prepared.or_levels,
-        impulses=[],
-        setups=[],
-        rejects=list(prepared.rejects),
-        atr=ctx.atr,
-    )
-
-    if (
-        not ctx.trade_allowed
-        or not prepared.day_filter_passed
-        or prepared.bars is None
-        or prepared.or_levels is None
-        or prepared.vwap is None
-    ):
-        return out
-
-    bars = prepared.bars
-    vwap = prepared.vwap
-    or_ = prepared.or_levels
-    first_gap = ctx.first_gap_ts
-    # Legacy bool: treat as gap at session open (block all new entries).
-    if first_gap is None and ctx.gap_before_entry and len(bars):
-        first_gap = bars.index[0].to_pydatetime()
-
-    day_trades = 0
-    day_won = False
-    search_idx = 0
-
-    while search_idx < len(bars) and day_trades < max_trades and not day_won:
-        nxt = find_next_setup(bars, vwap, or_, ctx, search_idx)
-        out.rejects.extend(nxt.rejects)
-        out.impulses.extend(nxt.impulses)
-
-        if nxt.setup is None:
-            if nxt.resume_idx <= search_idx:
-                break
-            search_idx = nxt.resume_idx
-            continue
-
-        setup = nxt.setup
-
-        # §3.2: hole before this entry decision → no new entries from here on.
-        if _gap_blocks_entry(first_gap, setup.signal_time, bars.index):
-            out.rejects.append(
-                Reject(
-                    session_date,
-                    "order",
-                    "gap_before_entry",
-                    {"signal": str(setup.signal_time), "first_gap": str(first_gap)},
-                )
-            )
-            break
-
-        if block_new_entries_at is not None and _as_ts(setup.signal_time, bars.index) >= _as_ts(
-            block_new_entries_at, bars.index
-        ):
-            out.rejects.append(
-                Reject(
-                    session_date,
-                    "order",
-                    "entries_blocked",
-                    {"signal": str(setup.signal_time), "blocked_at": str(block_new_entries_at)},
-                )
-            )
-            break
-
-        out.setups.append(setup)
-
-        outcome = simulate_setup(
-            setup,
-            bars_5m,
-            bars_1m,
-            tick_size=tick,
-            point_value=point,
-            commission_per_side=commission,
-            slip_ticks=slip,
-            contracts=1,
-            session_complete=session_complete,
+    def signals(self, day: date, cfg: dict, profile_id: str) -> tuple[list[Signal], list[Reject]]:
+        return generate_signals_for_day(
+            self.symbol, day, self.by_date[day], self.bars_5_eth, self.daily, self.by_date, self.eligible, cfg, profile_id
         )
 
-        if outcome.pending:
-            out.working_order = setup
-            break
+    def run(self, sig: Signal, units: int, cfg: dict) -> SimResult:
+        return simulate(sig, self.by_date[sig.date], self.bars_1.get(sig.date), cfg, units)
 
-        if outcome.cancelled or outcome.trade is None:
-            out.rejects.append(
-                Reject(
-                    session_date,
-                    "order",
-                    outcome.cancel_reason or "not_filled_or_cancelled",
-                    {"signal": str(setup.signal_time)},
-                )
-            )
-            if outcome.event_time is not None:
-                search_idx = _bar_index_at_or_after(bars, outcome.event_time)
-            else:
-                search_idx = nxt.resume_idx
-            continue
 
-        trade = outcome.trade
-        # §3.2: a hole between the signal and the fill voids the entry.
-        if (
-            first_gap is not None
-            and _as_ts(setup.signal_time, bars.index)
-            < _as_ts(first_gap, bars.index)
-            <= _as_ts(trade.entry_time, bars.index)
-        ):
-            out.rejects.append(
-                Reject(
-                    session_date,
-                    "order",
-                    "gap_before_fill",
-                    {"signal": str(setup.signal_time), "first_gap": str(first_gap)},
-                )
-            )
-            break
-        _mark_gap(trade, first_gap, bars.index)
+def _by_date(bars: pd.DataFrame) -> dict[date, pd.DataFrame]:
+    return {d: g for d, g in bars.groupby(bars.index.date)} if not bars.empty else {}
 
-        if outcome.position_open or trade.exit_reason == "open":
-            out.open_position = trade
-            break
 
-        out.trades.append(trade)
-        day_trades += 1
-        if trade.pnl_dollars > 0 and stop_after_win:
-            day_won = True
-            break
+def prepare(
+    symbol: str,
+    bars_5: pd.DataFrame,
+    bars_5_eth: pd.DataFrame,
+    bars_1: pd.DataFrame,
+    cfg: dict,
+    *,
+    running_day: date | None = None,
+) -> SymbolData:
+    """`running_day` (live) is judged on the bars due so far; pass closed bars only."""
+    by_date = _by_date(ensure_et_index(bars_5))
+    short = short_session_dates(cfg)
+    problems = {}
+    for d, g in by_date.items():
+        problem = "short_session" if d in short else session_problem(g, cfg, running=d == running_day)
+        if problem:
+            problems[d] = problem
+    complete = {d for d in by_date if d not in problems}
+    futures = is_futures(cfg, symbol)
+    return SymbolData(
+        symbol=symbol,
+        by_date=by_date,
+        problems=problems,
+        complete=complete,
+        eligible={d for d in complete if not (futures and is_roll_blackout(d))},
+        daily=build_daily_from_rth_5m(pd.concat([by_date[d] for d in sorted(complete)])) if complete else pd.DataFrame(),
+        bars_5_eth=bars_5_eth,
+        bars_1=_by_date(ensure_et_index(bars_1)) if not bars_1.empty else {},
+    )
 
-        search_idx = _bar_index_at_or_after(bars, trade.exit_time)
 
-    return out
+def load_symbol(symbol: str, cfg: dict) -> SymbolData:
+    return prepare(symbol, *(load_bars(symbol, k, cfg=cfg) for k in ("5m_rth", "5m_eth", "1m_rth")), cfg)
+
+
+def run_book(
+    signals: list[Signal],
+    data: dict[str, SymbolData],
+    cfg: dict,
+    *,
+    mode: str,
+    equity: float,
+    equity_rank: list[str] | None = None,
+) -> tuple[Book, list[Reject]]:
+    """Feed one day's signals through the limits in the order they became known."""
+    book, rejects, seen = Book(cfg, mode, equity), [], set()
+    for sig in prioritize_signals(signals, cfg, equity_rank):
+        reason = book.offer(sig, lambda s, n: data[s.symbol].run(s, n, cfg))
+        key = (sig.symbol, sig.side, sig.signal_ts, reason)
+        if reason and key not in seen:
+            stage = "risk" if reason == "size_zero_skip" else "limits"
+            rejects.append(Reject(sig.date, sig.symbol, reason, stage, side=sig.side))
+        seen.add(key)
+    for o in book.orders:
+        if o.result.status == "cancelled":
+            rejects.append(Reject(o.signal.date, o.signal.symbol, "order_not_filled_or_cancelled", "execution", side=o.signal.side))
+        elif not o.result.final:
+            rejects.append(Reject(o.signal.date, o.signal.symbol, "exit_not_observed", "execution", side=o.signal.side))
+    return book, rejects

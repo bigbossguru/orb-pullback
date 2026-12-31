@@ -1,13 +1,48 @@
 [theme]
 base = "dark"
-primaryColor = "#f0b429"
-backgroundColor = "#0b0d10"
-secondaryBackgroundColor = "#0e1116"
-textColor = "#e6edf3"
-font = "sans serif"
+primaryColor = "#f59e0b"
+backgroundColor = "#0a0b0d"
+secondaryBackgroundColor = "#14161a"
+textColor = "#e6e8eb"
+borderColor = "#262a31"
+dataframeBorderColor = "#1d2026"
+dataframeHeaderBackgroundColor = "#111317"
+showWidgetBorder = true
+baseRadius = "2px"
+baseFontSize = 14
+font = "IBM Plex Sans, Segoe UI, sans-serif"
+headingFont = "IBM Plex Sans, Segoe UI, sans-serif"
+codeFont = "IBM Plex Mono, Consolas, monospace"
+
+# Self-hosted (dashboard/static): works offline and includes Cyrillic.
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/IBMPlexSans-Regular.woff2"
+weight = 400
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/IBMPlexSans-Medium.woff2"
+weight = 500
+[[theme.fontFaces]]
+family = "IBM Plex Sans"
+url = "app/static/IBMPlexSans-SemiBold.woff2"
+weight = 600
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/IBMPlexMono-Regular.woff2"
+weight = 400
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/IBMPlexMono-Medium.woff2"
+weight = 500
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/IBMPlexMono-SemiBold.woff2"
+weight = 600
 
 [server]
 headless = true
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

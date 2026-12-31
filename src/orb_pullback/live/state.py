@@ -1,106 +1,74 @@
-"""Persistent live paper state (atomic JSON)."""
+"""Persistent live paper state: one record per session, everything else is derived from it."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import logging
+import os
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from orb_pullback.atomic_io import atomic_write_json
-from orb_pullback.config import load_config
+from orb_pullback.execution.simulator import SimResult
+from orb_pullback.risk.limits import Order
+from orb_pullback.signals.types import Signal
 
-Phase = Literal["idle", "setup", "order", "position", "day_done"]
+log = logging.getLogger(__name__)
 
-
-@dataclass
-class LiveState:
-    instrument: str = "MNQ"
-    session_date: str | None = None
-    phase: Phase = "idle"
-    setup: dict[str, Any] | None = None
-    order: dict[str, Any] | None = None
-    position: dict[str, Any] | None = None
-    trades_today: list[dict[str, Any]] = field(default_factory=list)
-    day_pnl_r: float = 0.0
-    trades_count: int = 0
-    won_today: bool = False
-    last_closed_5m: str | None = None
-    last_bar_1m: str | None = None
-    data_status: str = "starting"
-    message: str = ""
-    gap_block_entries: bool = False
-    # Sticks for the session after stale feed or grid hole (§8.3); not cleared by bar resume alone.
-    outage_latch: bool = False
-    # When the latch first fired, and the signal time from which entries are refused.
-    outage_latch_since: str | None = None
-    outage_entry_cutover: str | None = None
-    # Consecutive stale polls; the latch needs several so one bad response doesn't fire it.
-    stale_poll_streak: int = 0
-    marked_for_review: list[str] = field(default_factory=list)
-    live_vs_recalc_diffs: list[dict[str, Any]] = field(default_factory=list)
-    last_candle_topup: str | None = None
-    updated_at: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> LiveState:
-        known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
-        return cls(**{k: v for k, v in data.items() if k in known})
+KEEP_SESSIONS = 10
 
 
-def state_path() -> Path:
-    cfg = load_config()
-    return Path(cfg["paths"]["state_dir"]) / "live_state.json"
-
-
-def heartbeat_path() -> Path:
-    cfg = load_config()
-    return Path(cfg["paths"]["state_dir"]) / "live_heartbeat.json"
-
-
-def load_state() -> LiveState:
-    path = state_path()
-    if not path.exists():
-        cfg = load_config()
-        return LiveState(instrument=cfg["live"]["instrument"])
-    return LiveState.from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-
-def save_state(state: LiveState) -> None:
-    from datetime import timezone
-
-    state.updated_at = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(state_path(), state.to_dict())
-
-
-def save_heartbeat(payload: dict[str, Any]) -> None:
-    atomic_write_json(heartbeat_path(), payload)
-
-
-def forward_lock_path() -> Path:
-    cfg = load_config()
-    return Path(cfg["paths"]["state_dir"]) / "forward_lock.json"
-
-
-def is_day_locked(d: date) -> bool:
-    path = forward_lock_path()
-    if not path.exists():
-        return False
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return d.isoformat() in data.get("locked_days", [])
-
-
-def lock_forward_day(d: date, note: str = "") -> None:
-    path = forward_lock_path()
-    data: dict[str, Any] = {"locked_days": [], "notes": {}}
+def load_state(path: Path) -> dict[str, Any]:
+    """{"live_equity", "sessions": {date: {profile_id, equity_start, orders, decisions, recalculated}}}"""
+    state: dict[str, Any] = {}
     if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
-    days = set(data.get("locked_days", []))
-    days.add(d.isoformat())
-    data["locked_days"] = sorted(days)
-    data.setdefault("notes", {})[d.isoformat()] = note
-    atomic_write_json(path, data)
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            backup = path.with_suffix(".corrupt.json")
+            os.replace(path, backup)
+            log.error("State file is damaged; kept as %s, starting with an empty state", backup.name)
+    return {
+        "live_equity": state.get("live_equity"),
+        "sessions": state.get("sessions", {}),
+        "fetch": state.get("fetch", {}),
+    }
+
+
+def save_state(path: Path, state: dict[str, Any]) -> None:
+    done = sorted(d for d, rec in state["sessions"].items() if rec.get("recalculated"))
+    for d in done[:-KEEP_SESSIONS]:
+        del state["sessions"][d]
+    atomic_write_json(path, state)
+
+
+def signal_to_dict(s: Signal) -> dict[str, Any]:
+    out = dict(vars(s))
+    for k in ("date", "impulse_ts", "signal_ts"):
+        out[k] = out[k].isoformat()
+    return out
+
+
+def signal_from_dict(d: dict[str, Any]) -> Signal:
+    return Signal(
+        **{
+            **d,
+            "date": date.fromisoformat(d["date"]),
+            "impulse_ts": datetime.fromisoformat(d["impulse_ts"]),
+            "signal_ts": datetime.fromisoformat(d["signal_ts"]),
+        }
+    )
+
+
+def order_to_dict(o: Order) -> dict[str, Any]:
+    """Only the decision is stored; the outcome is replayed from candles."""
+    return {"signal": signal_to_dict(o.signal), "units": o.units, "note": o.note}
+
+
+def order_from_dict(d: dict[str, Any]) -> Order:
+    return Order(signal_from_dict(d["signal"]), int(d["units"]), SimResult("working"), d.get("note", ""))
+
+
+def signal_id(s: Signal) -> str:
+    return f"{s.symbol}|{s.side}|{s.impulse_ts.isoformat()}|{s.signal_ts.isoformat()}"

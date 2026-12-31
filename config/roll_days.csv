@@ -1,0 +1,7 @@
+# First session on which Yahoo quotes the next contract; True Range = high - low that day.
+# Found with scripts/find_roll_day.py H27 on 2026-12-31.
+symbol,date,source
+ES,2026-12-14,yahoo ES=F vs ESH27.CME
+NQ,2026-12-14,yahoo NQ=F vs NQH27.CME
+MES,2026-12-14,yahoo MES=F vs MESH27.CME
+MNQ,2026-12-14,yahoo MNQ=F vs MNQH27.CME

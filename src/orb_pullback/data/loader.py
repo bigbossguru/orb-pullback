@@ -1,147 +1,77 @@
-"""Yahoo Finance market data loader (sole market data source)."""
+"""Yahoo Finance loader (sole market data source), batched."""
 
 from __future__ import annotations
 
-import os
-from datetime import date, datetime, timedelta
-from pathlib import Path
+import logging
 
 import pandas as pd
 import yfinance as yf
 
-from orb_pullback.config import load_config
-from orb_pullback.data.session import ET, ensure_et_index, is_interval_aligned
+from orb_pullback.config import is_futures
+from orb_pullback.data.session import ET, ensure_et_index, on_grid
+
+log = logging.getLogger(__name__)
+
+COLS = ["open", "high", "low", "close", "volume"]
 
 
-def _empty_ohlcv() -> pd.DataFrame:
-    idx = pd.DatetimeIndex([], tz=ET)
-    return pd.DataFrame(
-        {"open": [], "high": [], "low": [], "close": [], "volume": []},
-        index=idx,
-    )
+class RateLimited(RuntimeError):
+    """Yahoo refused the request; the caller must slow down."""
 
 
-_tz_cache_dir: str | None = None
+def _download(tickers: list[str], **kwargs) -> pd.DataFrame:
+    yf.shared._ERRORS.clear()
+    raw = yf.download(tickers, group_by="ticker", progress=False, threads=8, **kwargs)
+    errors = " ".join(str(e) for e in yf.shared._ERRORS.values())
+    if "RateLimit" in errors or "Too Many Requests" in errors:
+        raise RateLimited(errors[:200])
+    return raw
 
 
-def _setup_cache() -> Path:
-    """yfinance ignores YF_CACHE_DIR by itself; point its cache there explicitly."""
-    global _tz_cache_dir
-    cache = Path(os.environ.get("YF_CACHE_DIR") or load_config()["data"]["yfinance_cache_dir"])
-    cache.mkdir(parents=True, exist_ok=True)
-    os.environ["YF_CACHE_DIR"] = str(cache)
-    setter = getattr(yf, "set_tz_cache_location", None)
-    # Setting the location closes yfinance's cache DB, so only do it on change.
-    if setter is not None and _tz_cache_dir != str(cache):
-        setter(str(cache))
-        _tz_cache_dir = str(cache)
-    return cache
+def _one(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
+    if raw is None or raw.empty or ticker not in raw.columns.get_level_values(0):
+        return pd.DataFrame(columns=COLS)
+    df = raw[ticker].rename(columns=str.lower)
+    return df[COLS].dropna(subset=["open", "high", "low", "close"])  # a batch shares one index
 
 
-def _normalize(df: pd.DataFrame, interval_minutes: int) -> pd.DataFrame:
-    if df is None or df.empty:
-        return _empty_ohlcv()
-    out = df.copy()
-    out.columns = [str(c).lower() for c in out.columns]
-    rename = {}
-    for c in out.columns:
-        if c.startswith("open"):
-            rename[c] = "open"
-        elif c.startswith("high"):
-            rename[c] = "high"
-        elif c.startswith("low"):
-            rename[c] = "low"
-        elif c.startswith("close") and "adj" not in c:
-            rename[c] = "close"
-        elif c.startswith("volume"):
-            rename[c] = "volume"
-    out = out.rename(columns=rename)
-    keep = [c for c in ["open", "high", "low", "close", "volume"] if c in out.columns]
-    out = out[keep]
-    try:
-        out = ensure_et_index(out)
-    except TypeError:
-        return _empty_ohlcv()
-    out = out[[is_interval_aligned(ts, interval_minutes) for ts in out.index]]
-    if len(out):
-        now = datetime.now(tz=ET)
-        last = out.index[-1]
-        bar_end = last + timedelta(minutes=interval_minutes)
-        if now < bar_end:
-            out = out.iloc[:-1]
-    out = out[~out.index.duplicated(keep="last")].sort_index()
-    if out.empty:
-        return _empty_ohlcv()
-    return out.astype(
-        {"open": float, "high": float, "low": float, "close": float, "volume": float},
-        errors="ignore",
-    )
+def fetch_intraday(symbols: list[str], minutes: int, period: str, cfg: dict) -> dict[str, pd.DataFrame]:
+    """Regular and extended-hours candles by symbol. Symbols without data map to an empty frame.
 
-
-def _chunk_ranges(start: date, end: date, max_days: int) -> list[tuple[date, date]]:
-    ranges: list[tuple[date, date]] = []
-    cur = start
-    while cur <= end:
-        chunk_end = min(cur + timedelta(days=max_days - 1), end)
-        ranges.append((cur, chunk_end))
-        cur = chunk_end + timedelta(days=1)
-    return ranges
-
-
-def fetch_history(
-    ticker: str,
-    interval: str,
-    start: date | None = None,
-    end: date | None = None,
-    *,
-    period: str | None = None,
-) -> pd.DataFrame:
-    """Fetch OHLCV from yfinance. interval: '1m' or '5m'."""
-    _setup_cache()
-    minutes = 1 if interval == "1m" else 5
-    t = yf.Ticker(ticker)
-
-    if period and interval == "5m":
-        raw = t.history(period=period, interval=interval, auto_adjust=False, prepost=False)
-        return _normalize(raw, minutes)
-
-    if start is None or end is None:
-        raise ValueError("start and end required unless period is set for 5m")
-
-    max_days = 8 if interval == "1m" else 59
-    frames: list[pd.DataFrame] = []
-    for a, b in _chunk_ranges(start, end, max_days):
-        try:
-            raw = t.history(
-                start=a.isoformat(),
-                end=(b + timedelta(days=1)).isoformat(),
-                interval=interval,
-                auto_adjust=False,
-                prepost=False,
-            )
-        except Exception:
+    Futures come as Yahoo quotes them (not back-adjusted); stocks are split-adjusted.
+    """
+    out: dict[str, pd.DataFrame] = {}
+    for futures in (True, False):
+        group = {s: cfg["instruments"][s]["yahoo_ticker"] for s in symbols if is_futures(cfg, s) == futures}
+        if not group:
             continue
-        part = _normalize(raw, minutes)
-        if not part.empty:
-            frames.append(part)
-    if not frames:
-        return _empty_ohlcv()
-    out = pd.concat(frames).sort_index()
-    out = out[~out.index.duplicated(keep="last")]
-    out = out[(out.index.date >= start) & (out.index.date <= end)]
-    return out if not out.empty else _empty_ohlcv()
+        raw = _download(list(group.values()), interval=f"{minutes}m", period=period, prepost=True, auto_adjust=not futures)
+        for s, ticker in group.items():
+            df = _one(raw, ticker)
+            out[s] = on_grid(ensure_et_index(df), minutes) if not df.empty else df
+    return out
 
 
-def fetch_instrument_bars(instrument: str, interval: str, start: date, end: date) -> pd.DataFrame:
-    cfg = load_config()
-    ticker = cfg["instruments"][instrument]["yahoo_ticker"]
-    today = datetime.now(tz=ET).date()
-    if interval == "5m":
-        df = fetch_history(ticker, "5m", period="60d")
-        if df.empty:
-            return df
-        return df[(df.index.date >= start) & (df.index.date <= end)]
-    if interval == "1m":
-        start_1m = max(start, today - timedelta(days=29))
-        return fetch_history(ticker, "1m", start=start_1m, end=end)
-    return fetch_history(ticker, interval, start=start, end=end)
+def fetch_daily(tickers: list[str], period: str = "6mo") -> pd.DataFrame:
+    """Long table (date, symbol, close, volume) used only to rank stocks by dollar volume."""
+    parts = []
+    for i in range(0, len(tickers), 100):
+        chunk = tickers[i : i + 100]
+        raw = _download(chunk, interval="1d", period=period, auto_adjust=True)
+        for t in chunk:
+            df = _one(raw, t)
+            if not df.empty:
+                parts.append(
+                    pd.DataFrame({"date": df.index.date, "symbol": t, "close": df["close"].values, "volume": df["volume"].values})
+                )
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["date", "symbol", "close", "volume"])
+
+
+def build_daily_from_rth_5m(bars_5_rth: pd.DataFrame) -> pd.DataFrame:
+    """Daily OHLCV from RTH 5m only (Yahoo daily candles are not used for ATR)."""
+    df = ensure_et_index(bars_5_rth)
+    out = df.groupby(df.index.date).agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+    )
+    out.index = pd.to_datetime(out.index).tz_localize(ET)
+    return out

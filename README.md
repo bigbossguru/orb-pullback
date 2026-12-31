@@ -1,38 +1,20 @@
 # ORB-Pullback
 
-Механическая внутридневная стратегия ORB-Pullback: бэктест, дашборд Streamlit и paper-торговля на Yahoo Finance (задержка ~10 мин). Реальные ордера брокеру не отправляются.
+Механическая внутридневная стратегия ORB-Pullback: бэктест, дашборд Streamlit и paper-торговля на данных Yahoo Finance с задержкой около 10 минут. Реальные ордера брокеру не отправляются.
 
-Спецификация: `orb_pullback_agent_prompt.md`.
-
-## Требования
-
-- Docker и Docker Compose
-- Локальный Python не нужен
+Задание: `orb_pullback_agent_prompt_final 1.md`. Аудит и список исправлений: `docs/audit-2026-12-31.md`.
 
 ## Запуск
 
-- Runtime (`data`, `state`, `reports`) — **named volumes** `orb_data` / `orb_state` / `orb_reports`
-- Код и конфиг (`src`, `config`, `scripts`, `tests`, `.streamlit`) — **в образе** при `docker compose build`
-
-После правки `config.yaml` или кода нужен rebuild образа (`make apply` или `docker compose up -d --build`).
+Нужны Docker и Docker Compose, локальный Python не обязателен.
 
 ```bash
-# первый раз: перенести уже накопленные данные с хоста в volumes
-make volumes-migrate
-
-docker compose build
-docker compose up -d
+docker compose up -d --build
+docker compose run --rm dashboard python scripts/accumulate_data.py   # первая загрузка истории
+docker compose run --rm dashboard python -m orb_pullback.backtest
 ```
 
-Дашборд: http://127.0.0.1:8501
-
-Сервисы: `dashboard` (UI) и `live` (paper на MNQ).
-
-Экспорт lock/review pack на хост (для git): `make volumes-sync`.
-
-Вкладка **Params**: draft в `state/runtime_config.yaml` (volume).  
-**Explore on history data** — прогон draft на истории в отдельные отчёты `*_history_explore`; официальная History и lock не меняются.  
-**Lock & reset forward** — фиксация значений с экрана (сначала показывается diff draft ↔ locked) + void forward. Live всегда на locked.
+Дашборд: http://127.0.0.1:8501. Сервисы: `dashboard` и `live`. Данные лежат в папках проекта `data/`, `state/`, `reports/`, настройки в `config/` (контейнеры только читают её).
 
 ## Тесты
 
@@ -40,77 +22,32 @@ docker compose up -d
 docker compose run --rm dashboard pytest -q
 ```
 
-Три критических теста (§8): lookahead, signals, execution.
+Три критических теста из задания: `test_lookahead.py`, `test_signals.py`, `test_execution.py`. Остальные закрепляют ошибки, найденные аудитом: live, лимиты, входные данные, профили, статистика, дашборд.
 
-## Данные
+## Файлы, которые обновляются руками
 
-```bash
-docker compose run --rm dashboard python scripts/accumulate_data.py
-```
+| Файл | Когда | Откуда |
+|---|---|---|
+| `config/calendar_events.csv` | когда кончаются даты (сейчас до декабря 2027) | FOMC: federalreserve.gov; CPI и NFP: bls.gov; короткие дни: cmegroup.com |
+| `config/roll_days.csv` | после каждой квартальной экспирации | `python scripts/find_roll_day.py H27` (код нового контракта) |
+| `config/equity_universe.csv` | по желанию | `python scripts/refresh_equity_universe.py` |
 
-Накопление 5m/1m MNQ и MES в volume `orb_data` (`/app/data/candles/`).
+Без будущих дат FOMC, CPI и NFP live не открывает новых сделок. В календарь входят только решения по ставке, протоколы FOMC не нужны.
 
-## Бэктест (история — только проверка кода)
+## Как считается результат
 
-```bash
-docker compose run --rm dashboard python -m orb_pullback.backtest
-```
+- **Исполнение.** Порядок событий берётся из 1-минутных свечей, если за пятиминутку есть все пять и они согласуются с 5-минутной. Иначе из 5-минутной: сначала вход, потом стоп. Столбец `fill_bars` в журнале показывает, что использовалось.
+- **Статистика стратегии.** Каждый инструмент отдельно. Фьючерсы: 1 контракт.
+- **Акции: отступление от п. 6.1 задания.** Размер считается по формуле риска от начального капитала, а не 1 акция. При одной акции минимальная комиссия $1 за сторону превращала прибыльные сделки в убыточные.
+- **Издержки в размере позиции.** Две комиссии и два проскальзывания, поэтому обычный стоп не дороже заданного риска.
+- **Симуляция счёта, live и официальный журнал** используют один код лимитов (`risk/limits.py`). Результат сделки учитывается только после её закрытия.
+- **Независимые сделки.** ES и MES (NQ и MNQ) за один день считаются одним наблюдением: по ним проверяется порог 200 и строится интервал.
+- **Смещение выжившего.** Состав индексов сегодняшний, но недельный топ-100 внутри него выбирается только по прошлым данным.
 
-Пишет журналы в `reports/`, аннотации дней, воронку, `manual_review_pack.json`.
+## Paper
 
-## Фиксация правил (§9.2)
+Решения принимаются по закрытым 5-минутным свечам. После 16:20 по Нью-Йорку день пересчитывается заново с профилем этого дня и записывается в `reports/live_trades.csv`. Расхождения с тем, что показывал live, сохраняются в `state/live_divergence_*.json` и видны на экране LIVE.
 
-После приёмки прототипа (одноразово):
+## Профили
 
-```bash
-docker compose run --rm dashboard python scripts/lock_rules.py --from-factory
-```
-
-Создаёт `state/rules_lock.json` и печатает команду для git-тега `rules-lock-<config_hash>`. Дальше — только forward.
-
-- `--from-factory` — `config.yaml` из образа → `state/locked_config.yaml`; Explore draft сбрасывается.
-- без флага (или `--keep-ui-lock`) — переписать `rules_lock.json` для уже имеющегося `locked_config.yaml` (если его нет — берётся из образа).
-
-## Paper / forward
-
-```bash
-docker compose up -d live
-```
-
-- Опрос ~1 мин, решения по закрытым 5m, исполнение по 1m
-- После 16:20 ET: reload дня → сохранение → пересчёт тем же кодом = **официальная forward-выборка**
-- Вкладка «Live paper» / «Forward» на дашборде
-
-## Отчёт §9
-
-```bash
-docker compose run --rm dashboard python -m orb_pullback.report.verdict
-```
-
-Пока forward-сделок MNQ < 200: «Недостаточно данных».
-
-## Конфигурация
-
-Все параметры: `config/config.yaml`. Календарь: `config/calendar_events.csv`.
-
-**После изменения конфига нужен relock.** Одного rebuild недостаточно: `state/locked_config.yaml` (volume) имеет приоритет над `config.yaml` из образа, поэтому Live/Forward продолжат работать по старым правилам, пока не выполнен `lock_rules.py --from-factory` (это делает `apply_config.sh`).
-
-После изменения конфига или календаря:
-
-```bash
-# убрать кэши / мусорные папки (reports;C и т.п.)
-make clean
-
-# полная пересборка: image rebuild + pytest + backtest + commit + push
-make apply
-
-# то же вручную
-./scripts/apply_config.sh --test --commit --push
-
-# без бэктеста (rebuild + lock + up)
-./scripts/apply_config.sh --no-backtest
-```
-
-Флаги скрипта: `--commit`, `--push`, `--test`, `--no-backtest`, `--help` (rebuild всегда). `--commit`/`--push` отказываются работать, если в `src/`, `tests/`, `scripts/` есть unstaged или untracked файлы.
-
-Смена hash обнуляет forward-выборку (§9.2). Так же действует изменение или удаление строк календаря с датой не позже даты lock; добавление будущих дат выборку не обнуляет. Digests на вкладке Params должны совпасть с `state/rules_lock.json`.
+Сохранённый профиль не меняется, его ID записывается в каждую сделку. Профили бэктеста и live выбираются независимо; в live новый профиль включается только со следующей сессии.

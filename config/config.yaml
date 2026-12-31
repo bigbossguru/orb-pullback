@@ -1,59 +1,71 @@
-# ORB-Pullback — single source of strategy parameters.
-# Do not fit these values to PnL or trade count.
+# ORB-Pullback — factory defaults (§5–7). Profiles may override; do not fit to PnL.
 
 instruments:
   MNQ:
     yahoo_ticker: "MNQ=F"
+    index: NQ            # same index = not an independent sample
     tick_size: 0.25
     point_value: 2.0
+    asset_class: futures
   MES:
     yahoo_ticker: "MES=F"
+    index: ES            # same index = not an independent sample
     tick_size: 0.25
     point_value: 5.0
+    asset_class: futures
+  NQ:
+    yahoo_ticker: "NQ=F"
+    index: NQ            # same index = not an independent sample
+    tick_size: 0.25
+    point_value: 20.0
+    asset_class: futures
+  ES:
+    yahoo_ticker: "ES=F"
+    index: ES            # same index = not an independent sample
+    tick_size: 0.25
+    point_value: 50.0
+    asset_class: futures
 
-primary_instrument: MNQ
+futures_priority: [MNQ, MES, NQ, ES]
 
 session:
   timezone: America/New_York
   rth_start: "09:30"
   rth_end: "16:00"
-  or_end: "09:45"          # OR bars: 09:30, 09:35, 09:40
-  last_impulse_bar_open: "11:15"
-  last_signal_bar_open: "11:20"
-  last_entry_bar_open: "11:25"
+  eth_start: "18:00"          # prior calendar day for overnight
+  eth_end: "17:00"
+  or_start: "09:30"
+  or_end: "09:45"
   order_cancel_time: "11:30"
   flatten_bar_open: "15:55"
   post_session_recalc_after: "16:20"
   bar_minutes: 5
-  bars_per_session: 78
 
 warmup:
   eligible_sessions: 15
 
 or_filter:
-  enabled: true                 # OR width vs ATR band
   w_atr_min: 0.15
   w_atr_max: 0.50
-  require_volume_vs_avg: true    # OR volume ≥ 14-session avg (§5.1)
+  require_volume_vs_avg: true
+  news_filter_enabled: true
 
 impulse:
-  require_body_shape: true      # body/close location vs range
   body_to_range_min: 0.50
   close_location_min: 0.75
-  require_volume: true           # bar volume ≥ k × slot avg (§5.2)
   volume_vs_avg_min: 1.2
-  require_vwap_slope: true      # VWAP rising/falling vs lookback
   vwap_lookback_bars: 3
 
 pullback:
   window_bars: 6
-  require_touch: true           # must tag ORH/ORL ± offset×W
   touch_offset_w: 0.25
-  require_close_vs_mid: true    # no close through mid during window
-  require_volume_less: true     # avg pullback vol < impulse vol
-  require_max_stop: true        # stop distance ≤ max×W
   max_stop_distance_w: 0.75
   order_active_bars: 2
+
+ema_filter:
+  enabled: true
+  fast: 9
+  slow: 20
 
 targets:
   reward_risk: 2.0
@@ -65,24 +77,36 @@ avg_volume:
   lookback_sessions: 14
 
 costs:
-  # Confirm with broker; default from spec §7.
-  commission_per_contract_per_side: 1.0
-  slippage_ticks: 1
+  futures:
+    commission_per_contract_per_side: 1.0
+    slippage_ticks: 1
+  equities:
+    commission_per_share_per_side: 0.005
+    commission_min_per_side: 1.0
+    slippage: 0.02
+    allow_short: false
 
 account_sim:
   starting_equity: 25000.0
-  risk_fraction: 0.005            # §6.2
+  risk_fraction: 0.005
+  max_position_pct: 1.0
+  max_gross_exposure_pct: 2.0
 
 limits:
   max_trades_per_day: 2
-  stop_after_winning_day: true
+  stop_after_winning_trade: true
   drawdown_warn_r: 10.0
+  max_futures_positions: 1
+  max_equity_positions: 3
+
+equities:
+  enabled: true
+  universe_csv: config/equity_universe.csv
+  top_n: 100
+  dollar_volume_lookback_days: 20
 
 verdict:
-  min_forward_trades_mnq: 200
-  min_expectancy_r: 0.15
-  min_profit_factor: 1.2
-  max_drawdown_r: 15.0
+  min_trades_for_conclusion: 200
   bootstrap_samples: 10000
   bootstrap_seed: 42
   bootstrap_ci: 0.95
@@ -90,23 +114,22 @@ verdict:
 data:
   candles_dir: data/candles
   cache_dir: data/cache
-  yfinance_cache_dir: data/cache/yfinance
   calendar_csv: config/calendar_events.csv
-  # Fixed history start — ATR path depends on series start (§4).
-  history_start: "2024-01-02"
+  roll_days_csv: config/roll_days.csv
+  daily_screen: data/cache/daily_screen.parquet
+  earnings_cache: data/cache/earnings.csv
 
 paths:
   state_dir: state
   reports_dir: reports
+  profiles_dir: state/profiles
   trades_journal: reports/trades.csv
   rejects_journal: reports/rejects.csv
+  live_trades_journal: reports/live_trades.csv
 
 live:
-  instrument: MNQ
   poll_seconds: 60
+  equities_poll_minutes: 5        # while entries are possible or a stock order is alive
+  equities_idle_poll_minutes: 15  # rest of the session
   stale_data_warn_minutes: 20
   yahoo_delay_note: "Задержка ~10 минут"
-
-dashboard:
-  host_bind: "127.0.0.1"
-  port: 8501

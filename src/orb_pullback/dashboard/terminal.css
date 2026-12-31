@@ -1,0 +1,121 @@
+/* Terminal look on top of the Streamlit theme (.streamlit/config.toml).
+   Never set font-family on bare span/div: it breaks Streamlit's icon font. */
+:root {
+  --bg: #0a0b0d;
+  --panel: #111317;
+  --line: #262a31;
+  --text: #e6e8eb;
+  --muted: #9aa1ac;
+  --amber: #f59e0b;
+  --green: #2ebd85;
+  --red: #f6465d;
+  --mono: "IBM Plex Mono", Consolas, monospace;
+}
+
+.stApp > header, [data-testid="stHeader"] { display: none; }
+.block-container, [data-testid="stMainBlockContainer"] {
+  padding: 0.6rem 1rem 1.5rem !important;
+  max-width: 100% !important;
+}
+[data-testid="stVerticalBlock"] { gap: 0.6rem; }
+[data-testid="stHorizontalBlock"] { gap: 0.75rem; }
+/* Autorefresh is an invisible iframe; without this it leaves a gap. */
+.st-key-autorefresh { position: absolute; height: 0; overflow: hidden; }
+
+/* Header */
+.t-brand { display: flex; align-items: baseline; gap: 0.6rem; white-space: nowrap; }
+.t-brand b { font: 600 1.05rem var(--mono); color: var(--amber); letter-spacing: 0.02em; }
+.t-brand span { font-size: 0.8rem; color: var(--muted); }
+.t-clock { text-align: right; white-space: nowrap; font-size: 0.85rem; color: var(--muted); }
+.t-clock b { font: 500 1rem var(--mono); color: var(--text); margin-left: 0.4rem; }
+
+/* Status strip */
+.t-strip {
+  display: flex; flex-wrap: wrap;
+  border: 1px solid var(--line); background: var(--panel);
+}
+.t-strip > div { padding: 0.35rem 0.85rem; border-right: 1px solid var(--line); font-size: 0.86rem; }
+.t-strip .k { color: var(--muted); margin-right: 0.45rem; }
+.t-strip .v { font-weight: 500; }
+
+/* Panel heading */
+.t-panel {
+  display: flex; align-items: baseline; gap: 0.6rem;
+  border-bottom: 1px solid var(--line); padding: 0.15rem 0 0.3rem;
+}
+.t-panel b { font-size: 0.95rem; font-weight: 600; color: var(--text); }
+.t-panel span.note { font-size: 0.82rem; color: var(--muted); }
+
+/* KPI tiles */
+.t-kpis {
+  display: flex; flex-wrap: wrap;
+  border: 1px solid var(--line); background: var(--line); gap: 1px;
+}
+.t-kpis > div { flex: 1 1 auto; background: var(--panel); padding: 0.55rem 0.8rem 0.6rem; }
+.t-kpis .k { display: block; font-size: 0.82rem; color: var(--muted); }
+.t-kpis .v { display: block; font: 500 1.3rem/1.35 var(--mono); white-space: nowrap; }
+.t-kpis .s { display: block; font-size: 0.8rem; color: var(--muted); }
+
+/* Key-value rows */
+.t-kv { display: grid; grid-template-columns: auto 1fr; font-size: 0.88rem; }
+.t-kv > * { padding: 0.24rem 0; border-bottom: 1px solid #1a1d22; }
+.t-kv .k { color: var(--muted); }
+.t-kv .v { font-family: var(--mono); text-align: right; }
+
+/* Instrument quote line */
+.t-quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; font-family: var(--mono); font-size: 0.88rem; }
+.t-quote .sym { font-weight: 600; font-size: 1.3rem; color: var(--amber); }
+.t-quote .px { font-weight: 600; font-size: 1.3rem; }
+.t-quote i { font-style: normal; color: var(--muted); margin-right: 0.3rem; }
+
+/* Chart legend */
+.t-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.82rem; color: var(--muted); }
+.t-legend s { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 0.4rem; }
+.t-legend s.dash { border-top-style: dashed; }
+.t-legend s.zone { height: 9px; border: 0; opacity: 0.45; }
+
+/* State message */
+.t-state { font-size: 0.9rem; line-height: 1.45; }
+.t-state b { display: block; font-size: 1.02rem; font-weight: 600; }
+.t-state span { color: var(--muted); }
+.t-empty { color: var(--muted); font-size: 0.9rem; line-height: 1.5; padding: 0.4rem 0; }
+
+/* Horizontal bars (reject reasons) */
+.t-bars { display: grid; grid-template-columns: minmax(150px, auto) 1fr auto; gap: 0.4rem 0.8rem; align-items: center; font-size: 0.88rem; }
+.t-bars .bar { height: 12px; background: #1a1d22; }
+.t-bars .bar i { display: block; height: 100%; background: #5b7fa6; }
+.t-bars .n { font-family: var(--mono); text-align: right; }
+
+.t-steps { margin: 0; padding-left: 1.2rem; font-size: 0.9rem; line-height: 1.5; }
+.t-steps li { margin-bottom: 0.45rem; }
+.t-steps span { color: var(--muted); }
+
+.ok { color: var(--green); } .bad { color: var(--red); } .warn { color: var(--amber); }
+
+/* Hover / keyboard-focus hints */
+.tip { position: relative; cursor: help; text-decoration: underline dotted #5a616c; text-underline-offset: 3px; }
+.tip:focus-visible { outline: 1px solid var(--amber); outline-offset: 2px; }
+.tip::after {
+  content: attr(data-tip);
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 1000;
+  width: max-content; max-width: 270px; padding: 0.5rem 0.65rem;
+  background: #1c2027; border: 1px solid #3a404a; color: var(--text);
+  font: 400 0.84rem/1.45 "IBM Plex Sans", "Segoe UI", sans-serif;
+  white-space: normal; text-align: left;
+  visibility: hidden; opacity: 0; transition: opacity 0.12s 0.15s;
+  pointer-events: none;
+}
+.tip:hover::after, .tip:focus::after { visibility: visible; opacity: 1; }
+.tip.r::after { left: auto; right: 0; }
+/* Tooltips must escape their Streamlit containers. */
+[data-testid="stHtml"], [data-testid="stElementContainer"] { overflow: visible !important; }
+[data-testid="stElementContainer"]:has(.tip:hover) { position: relative; z-index: 1000; }
+
+/* Widgets */
+[data-testid="stWidgetLabel"] p { font-size: 0.86rem; color: var(--muted); }
+[data-testid="stAlert"] { font-size: 0.9rem; }
+[data-testid="stNumberInputContainer"] input, [data-testid="stDateInput"] input { font-family: var(--mono); }
+@media (prefers-reduced-motion: reduce) { .tip::after { transition: none; } }
+/* LIVE reruns every minute; without this the whole screen dims each time.
+   Other screens keep the dimming: there it signals that a click is being processed. */
+.stApp:has(.st-key-autorefresh) [data-stale="true"] { opacity: 1 !important; transition: none !important; }

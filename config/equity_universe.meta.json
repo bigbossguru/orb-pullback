@@ -1,0 +1,11 @@
+{
+  "note": "S&P 500 ∪ Nasdaq-100 (Slickcharts). Weekly top-N by dollar volume from local daily_rth.",
+  "asof": "2026-12-30",
+  "n_symbols": 518,
+  "sources": [
+    "https://www.slickcharts.com/sp500",
+    "https://www.slickcharts.com/nasdaq100"
+  ],
+  "survivor_bias": "Сегодняшний состав индексов, применённый к прошлому, даёт смещение выжившего (survivor bias).",
+  "refreshed_at": "2026-12-30T20:43:39"
+}

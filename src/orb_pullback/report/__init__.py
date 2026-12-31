@@ -1,1 +1,1 @@
-"""Journals, funnel, metrics, and section-9 verdict."""
+"""Journals, metrics, verdict (§9)."""

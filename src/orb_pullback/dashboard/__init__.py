@@ -1,1 +1,1 @@
-"""Streamlit dashboard (displays module outputs only)."""
+"""Streamlit dashboard (display only)."""

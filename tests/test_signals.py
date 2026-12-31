@@ -1,273 +1,100 @@
-"""Critical test 2: long/short setups and no-trade without true pullback."""
+"""Critical test 2: a hand-made long, its mirrored short, and every condition that must stop it."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
-
 import pandas as pd
+import pytest
 
-from orb_pullback.day_runner import run_day
-from orb_pullback.signals.engine import DayContext, evaluate_day
-from tests.conftest import make_session
+from orb_pullback.day_runner import prepare
+from tests.conftest import DAY, SETUP, SIGNAL, at, full_day, history, mirror
 
-ET = ZoneInfo("America/New_York")
-
-
-def _avg_slots(session) -> dict:
-    return {ts.time(): 1000.0 for ts in session.index}
+NONE = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
 
 
-def test_long_setup_entry_and_stop() -> None:
-    d = date(2024, 6, 4)
-    rows = [
-        (9, 30, 95, 100, 94, 99, 3000),
-        (9, 35, 99, 100, 92, 93, 3000),
-        (9, 40, 93, 96, 90, 91, 3000),
-        (9, 45, 91, 98, 91, 97, 2000),
-        (9, 50, 97, 99, 96, 98, 2000),
-        (9, 55, 98, 100, 97, 99.5, 2000),
-        # impulse
-        (10, 0, 99.5, 104, 99.0, 103.5, 5000),
-        # true pullback + touch
-        (10, 5, 103.0, 103.2, 100.5, 101.0, 2000),
-        # signal
-        (10, 10, 101.0, 103.0, 100.8, 102.5, 1500),
-        (10, 15, 102.5, 103, 102, 102.5, 1000),
-        (10, 20, 102.5, 103, 102, 102.5, 1000),
-    ]
-    # pad to keep VWAP defined
-    t = 10 * 60 + 25
-    while t <= 15 * 60 + 55:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 102, 102.5, 101.5, 102, 1000))
-        t += 5
-    bars = make_session(d, rows)
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-    )
-    res = evaluate_day(bars, ctx)
-    assert res.day_filter_passed
-    assert res.setups, f"rejects={res.rejects}"
-    s = res.setups[0]
-    assert s.side == "long"
-    assert s.entry_stop == 103.0 + 0.25
-    # pullback lows min = 100.5 → stop 100.25
-    assert s.stop == 100.5 - 0.25
+def _run(cfg, rows, *, short=False, tail=(103.0, 103.25, 102.75, 103.0, 1000), eth=None):
+    if short:
+        rows, tail = mirror(rows), mirror([tail])[0]
+    data = pd.concat([history(), full_day(DAY, rows, tail)])
+    return prepare("MNQ", data, data if eth is None else eth, NONE, cfg).signals(DAY, cfg, "p")
 
 
-def test_short_mirror_prices_only() -> None:
-    d = date(2024, 6, 5)
-    # OR 90-100 same
-    rows = [
-        (9, 30, 95, 100, 94, 95, 3000),
-        (9, 35, 95, 98, 91, 92, 3000),
-        (9, 40, 92, 93, 90, 91, 3000),
-        (9, 45, 91, 92, 90.5, 91, 2000),
-        (9, 50, 91, 91.5, 90.2, 90.5, 2000),
-        (9, 55, 90.5, 91, 90.1, 90.2, 2000),
-        # short impulse: close < ORL=90, prev >= 90
-        (10, 0, 90.2, 90.3, 86.0, 86.5, 5000),
-        # true pullback up + touch ORL-0.25W (=87.5)
-        (10, 5, 86.5, 89.5, 86.4, 88.5, 2000),
-        # signal bearish close < ORL
-        (10, 10, 88.5, 88.8, 87.0, 87.2, 1500),
-        (10, 15, 87.2, 87.5, 87.0, 87.1, 1000),
-        (10, 20, 87.1, 87.5, 87.0, 87.1, 1000),
-    ]
-    t = 10 * 60 + 25
-    while t <= 15 * 60 + 55:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 87, 87.5, 86.5, 87, 1000))
-        t += 5
-    bars = make_session(d, rows)
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-    )
-    res = evaluate_day(bars, ctx)
-    assert res.setups, f"rejects={res.rejects}"
-    s = res.setups[0]
-    assert s.side == "short"
-    assert s.entry_stop == 87.0 - 0.25
-    assert s.stop == 89.5 + 0.25
+def _with(index, **changes):
+    rows = [dict(zip("ohlcv", r, strict=True)) for r in SETUP]
+    rows[index].update(changes)
+    return [tuple(r.values()) for r in rows]
 
 
-def test_no_trade_without_true_pullback() -> None:
-    d = date(2024, 6, 6)
-    rows = [
-        (9, 30, 95, 100, 94, 99, 3000),
-        (9, 35, 99, 100, 92, 93, 3000),
-        (9, 40, 93, 96, 90, 91, 3000),
-        (9, 45, 91, 98, 91, 97, 2000),
-        (9, 50, 97, 99, 96, 98, 2000),
-        (9, 55, 98, 100, 97, 99.5, 2000),
-        (10, 0, 99.5, 104, 99.0, 103.5, 5000),
-        # higher closes only — touch zone but NO down-close pullback
-        (10, 5, 103.5, 104, 100.5, 103.6, 2000),
-        (10, 10, 103.6, 105, 103.0, 104.5, 1500),
-        (10, 15, 104.5, 105, 104, 104.5, 1000),
-    ]
-    t = 10 * 60 + 20
-    while t <= 15 * 60 + 55:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 104, 104.5, 103.5, 104, 1000))
-        t += 5
-    bars = make_session(d, rows)
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-    )
-    res = evaluate_day(bars, ctx)
-    assert res.impulses
-    assert res.setups == []
+def test_long_entry_and_stop(cfg):
+    (s,), _ = _run(cfg, SETUP)
+    assert (s.side, s.impulse_ts, s.signal_ts) == ("long", SIGNAL["impulse_ts"], SIGNAL["signal_ts"])
+    assert (s.entry_stop, s.stop_price) == (103.5, 102.0)
+    assert (s.orh, s.orl, s.mid, s.w) == (102.0, 100.0, 101.0, 2.0)
 
 
-def test_signal_bar_alone_is_not_true_pullback() -> None:
-    """§5.3: down-close must be before the signal bar — signal itself does not count."""
-    d = date(2024, 6, 7)
-    rows = [
-        (9, 30, 95, 100, 94, 99, 3000),
-        (9, 35, 99, 100, 92, 93, 3000),
-        (9, 40, 93, 96, 90, 91, 3000),
-        (9, 45, 91, 98, 91, 97, 2000),
-        (9, 50, 97, 99, 96, 98, 2000),
-        (9, 55, 98, 100, 97, 99.5, 2000),
-        (10, 0, 99.5, 104, 99.0, 103.5, 5000),
-        (10, 5, 103.5, 104.0, 100.5, 103.8, 2000),  # touch, close up vs impulse
-        # First down-close AND bullish close > ORH on SAME bar — must NOT qualify
-        (10, 10, 101.0, 103.0, 100.8, 102.5, 1500),
-    ]
-    t = 10 * 60 + 15
-    while t <= 15 * 60 + 55:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 102, 102.5, 101.5, 102, 1000))
-        t += 5
-    bars = make_session(d, rows)
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-    )
-    res = evaluate_day(bars, ctx)
-    assert res.impulses
-    assert res.setups == []
+def test_short_is_the_exact_mirror(cfg):
+    (s,), _ = _run(cfg, SETUP, short=True)
+    assert (s.side, s.impulse_ts, s.signal_ts) == ("short", SIGNAL["impulse_ts"], SIGNAL["signal_ts"])
+    assert (s.entry_stop, s.stop_price) == (200 - 103.5, 200 - 102.0)
 
 
-def test_one_position_blocks_second_setup() -> None:
-    """§5.5: while a position is open, a later valid impulse must not produce a second trade."""
-    d = date(2024, 6, 10)
-    # Deep pullback → wide stop so price can revisit ≤ORH for a fresh break without stopping out.
-    rows = [
-        (9, 30, 95, 100, 94, 99, 3000),
-        (9, 35, 99, 100, 92, 93, 3000),
-        (9, 40, 93, 96, 90, 91, 3000),
-        (9, 45, 91, 98, 91, 97, 2000),
-        (9, 50, 97, 99, 96, 98, 2000),
-        (9, 55, 98, 100, 97, 99.5, 2000),
-        (10, 0, 99.5, 104, 99.0, 103.5, 5000),
-        (10, 5, 103.0, 103.2, 96.5, 101.0, 2000),  # PB low 96.5 → stop 96.25 (≤0.75W)
-        (10, 10, 101.0, 103.0, 100.8, 102.5, 1500),
-        (10, 15, 102.6, 104.0, 102.0, 103.5, 1000),  # fill
-    ]
-    t = 10 * 60 + 20
-    while t < 10 * 60 + 50:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 103.0, 103.5, 102.5, 103.0, 1000))
-        t += 5
-    # Back to ≤ORH without hitting stop, then a second fresh break (valid if flat).
-    rows += [
-        (10, 50, 103.0, 103.2, 99.0, 99.5, 2000),
-        (10, 55, 99.5, 100.0, 99.0, 99.2, 2000),
-        (11, 0, 99.2, 108.0, 99.0, 107.5, 5000),
-        (11, 5, 107.0, 107.2, 101.0, 105.0, 2000),  # touch ORH+0.25W + true PB
-        (11, 10, 105.0, 107.0, 104.8, 106.5, 1500),
-    ]
-    t = 11 * 60 + 15
-    while t <= 15 * 60 + 50:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 103.0, 103.5, 102.5, 103.0, 1000))
-        t += 5
-    rows.append((15, 55, 103.0, 103.5, 102.5, 103.0, 1000))
-    bars = make_session(d, rows)
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-    )
-    geo = evaluate_day(bars, ctx)
-    assert len(geo.setups) >= 2, f"geometry should allow 2 setups, got {geo.setups!r} rejects={geo.rejects}"
-    day = run_day(
-        instrument="MNQ",
-        session_date=d,
-        bars_5m=bars,
-        bars_1m=None,
-        ctx=ctx,
-        sample="history",
-    )
-    assert len(day.trades) == 1
-    assert day.trades[0].exit_reason == "time"
+@pytest.mark.parametrize("short", [False, True])
+@pytest.mark.parametrize(
+    ("why", "rows"),
+    [
+        ("no true pullback: touches the zone, never closes lower", _with(5, o=102.75, c=102.75)),
+        ("zone not touched", _with(5, l=102.75, c=102.7) [:6] + [(102.75, 103.25, 102.75, 103.0, 1600)]),
+        ("closed beyond Mid", _with(5, l=100.5, c=100.75)),
+        ("break is not fresh", _with(3, h=102.5, c=102.25)),
+        ("impulse volume below 1.2 x average", _with(4, v=2300)),
+        ("impulse closes too far from its extreme", _with(4, h=104.0)),
+        ("impulse body too small", _with(4, o=102.25)),
+        ("pullback volume not below impulse", _with(5, v=9000)),
+        ("OR volume below average", [(*r[:4], 1900) for r in SETUP[:3]] + SETUP[3:]),
+        ("stop further than 0.75 W", _with(5, l=101.25)),
+    ],
+)
+def test_each_condition_blocks_the_setup(cfg, why, rows, short):
+    # The tail stays flat below the signal high, so nothing else can qualify later.
+    signals, _ = _run(cfg, rows, short=short, tail=(102.75, 102.75, 102.5, 102.5, 1000))
+    assert signals == [], why
 
 
-def test_gap_after_exit_keeps_trade() -> None:
-    """§3.2: a hole after the exit must not drop the trade."""
-    d = date(2024, 6, 11)
-    rows = [
-        (9, 30, 95, 100, 94, 99, 3000),
-        (9, 35, 99, 100, 92, 93, 3000),
-        (9, 40, 93, 96, 90, 91, 3000),
-        (9, 45, 91, 98, 91, 97, 2000),
-        (9, 50, 97, 99, 96, 98, 2000),
-        (9, 55, 98, 100, 97, 99.5, 2000),
-        (10, 0, 99.5, 104, 99.0, 103.5, 5000),
-        (10, 5, 103.0, 103.2, 100.5, 101.0, 2000),
-        (10, 10, 101.0, 103.0, 100.8, 102.5, 1500),
-        (10, 15, 102.6, 104.0, 102.0, 103.5, 1000),  # fill @103.25 + slip → 103.5; stop 100.25; take 110.0
-        (10, 20, 103.5, 111.0, 103.0, 110.5, 1000),  # pierce take+tick
-    ]
-    t = 10 * 60 + 25
-    while t <= 15 * 60 + 55:
-        h, m = divmod(t, 60)
-        rows.append((h, m, 109, 109.5, 108.5, 109, 1000))
-        t += 5
-    bars = make_session(d, rows)
-    # Remove a late afternoon bar (after exit) — trade must remain.
-    bars = bars.drop(labels=[pd.Timestamp(datetime(2024, 6, 11, 14, 0, tzinfo=ET))])
-    ctx = DayContext(
-        session_date=d,
-        atr=40.0,
-        avg_or_volume=1000.0,
-        avg_slot_volume=_avg_slots(bars),
-        tick_size=0.25,
-        trade_allowed=True,
-        first_gap_ts=datetime(2024, 6, 11, 14, 0, tzinfo=ET),
-    )
-    day = run_day(
-        instrument="MNQ",
-        session_date=d,
-        bars_5m=bars,
-        bars_1m=None,
-        ctx=ctx,
-        sample="history",
-    )
-    assert len(day.trades) == 1
-    assert "GAP_WHILE_OPEN" not in (day.trades[0].marked or "")
+def test_ema_filter_needs_the_trend(cfg):
+    falling = history()
+    falling["close"] = [200 - 0.05 * i for i in range(len(falling))]
+    eth = pd.concat([falling, full_day(DAY, SETUP)])
+    signals, rejects = _run(cfg, SETUP, eth=eth)
+    assert signals == [] and "ema_filter" in {r.reason for r in rejects}
+    cfg["ema_filter"]["enabled"] = False
+    assert len(_run(cfg, SETUP, eth=eth)[0]) == 1
+
+
+def test_news_day_is_not_traded(cfg):
+    pd.DataFrame({"date": [DAY.isoformat()], "event_type": ["CPI"]}).to_csv(cfg["data"]["calendar_csv"], index=False)
+    signals, rejects = _run(cfg, SETUP)
+    assert signals == [] and [r.reason for r in rejects] == ["macro_news_day"]
+
+
+def test_no_signal_after_cancel_time(cfg):
+    late = SETUP[:3] + [(101.0, 101.5, 100.75, 101.25, 1500)] * 21 + SETUP[4:]  # impulse at 11:30
+    assert _run(cfg, late)[0] == []
+    assert at("11:30") == at("09:30") + 24 * (at("09:35") - at("09:30"))
+
+
+def test_close_beyond_mid_cancels_even_if_price_recovers(cfg):
+    cfg["pullback"]["max_stop_distance_w"] = 5.0  # leave Mid as the only thing that can stop it
+    signals, rejects = _run(cfg, _with(5, l=100.5, c=100.75))
+    assert signals == [] and "close_through_mid" in {r.reason for r in rejects}
+    assert len(_run(cfg, _with(5, l=100.5, c=101.25))[0]) == 1
+
+
+@pytest.mark.parametrize(("waiting", "found"), [(4, 1), (5, 0)])
+def test_signal_must_come_within_six_bars(cfg, waiting, found):
+    rows = SETUP[:6] + [(102.5, 102.5, 102.25, 102.25, 1500)] * waiting + SETUP[6:]
+    assert len(_run(cfg, rows)[0]) == found
+
+
+@pytest.mark.parametrize(("lo", "hi", "found"), [(0.25, 0.5, 1), (0.26, 0.5, 0), (0.1, 0.24, 0)])
+def test_opening_range_width_limits(cfg, lo, hi, found):
+    cfg["or_filter"].update(w_atr_min=lo, w_atr_max=hi)  # W = 2, ATR = 8
+    assert len(_run(cfg, SETUP)[0]) == found
