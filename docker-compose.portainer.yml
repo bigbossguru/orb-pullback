@@ -1,0 +1,58 @@
+# Server deployment, e.g. a Portainer stack built from the Git repository.
+# Unlike docker-compose.yml: no folders from the host (config comes from the image, data lives in
+# named volumes) and the dashboard is reachable from other machines.
+#
+# The dashboard has NO password. DASHBOARD_BIND=127.0.0.1 closes it again (SSH tunnel, reverse proxy).
+
+x-app: &app
+  build: .
+  image: orb-pullback:latest
+  restart: unless-stopped
+  volumes:
+    # nocopy: otherwise both containers fill the same empty volume at once and creation fails
+    - {type: volume, source: orb_data, target: /app/data, volume: {nocopy: true}}
+    - {type: volume, source: orb_state, target: /app/state, volume: {nocopy: true}}
+    - {type: volume, source: orb_reports, target: /app/reports, volume: {nocopy: true}}
+  environment:
+    ORB_CONFIG: /app/config/config.yaml
+    YF_CACHE_DIR: /app/data/cache/yfinance
+    TZ: America/New_York
+    PYTHONPATH: /app/src
+
+services:
+  dashboard:
+    <<: *app
+    command:
+      - streamlit
+      - run
+      - src/orb_pullback/dashboard/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --browser.gatherUsageStats=false
+    ports:
+      - "${DASHBOARD_BIND:-0.0.0.0}:${DASHBOARD_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  live:
+    <<: *app
+    command: ["python", "-m", "orb_pullback.live.service"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, datetime as d; ts = json.load(open('/app/state/live_heartbeat.json'))['ts_utc'].removesuffix('Z'); t = d.datetime.fromisoformat(ts).replace(tzinfo=d.timezone.utc); raise SystemExit(0 if (d.datetime.now(d.timezone.utc) - t).total_seconds() <= 300 else 1)"
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 900s
+
+volumes:
+  orb_data:
+  orb_state:
+  orb_reports:

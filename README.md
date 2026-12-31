@@ -16,6 +16,22 @@ docker compose run --rm dashboard python -m orb_pullback.backtest
 
 Дашборд: http://127.0.0.1:8501. Сервисы: `dashboard` и `live`. Данные лежат в папках проекта `data/`, `state/`, `reports/`, настройки в `config/` (контейнеры только читают её).
 
+## Сервер через Portainer
+
+Нужен сервер x86_64. Используется `docker-compose.portainer.yml`: настройки берутся из образа, данные лежат в именованных томах.
+
+1. Stacks → Add stack → **Repository**. URL репозитория, ветка `refs/heads/main`, Compose path: `docker-compose.portainer.yml`. Deploy: первая сборка занимает несколько минут.
+2. Containers → контейнер `dashboard` → Console, пользователь `appuser`, и по очереди:
+   ```bash
+   python scripts/accumulate_data.py
+   python -m orb_pullback.backtest
+   ```
+3. Дашборд: `http://IP-сервера:8501`.
+
+**У дашборда нет пароля.** Любой, кто откроет порт, сможет менять профили. Ограничьте доступ к 8501 своими IP в файрволе провайдера: правила `ufw` на самом сервере порты Docker не закрывают. Чтобы закрыть порт совсем, задайте в stack переменную `DASHBOARD_BIND=127.0.0.1` и заходите через SSH-туннель. Другой порт: `DASHBOARD_PORT`.
+
+После правок в `config/` и в коде: commit, push и повторный деплой stack с пересборкой образа. Данные в томах сохраняются, пока тома не удалены.
+
 ## Тесты
 
 ```bash
