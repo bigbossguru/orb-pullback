@@ -87,7 +87,7 @@ def render_status(cfg: dict) -> dict:
         ("Live-сервис", f"{age} назад" if age != pr.DASH else "нет сигнала", age_tone, HELP["heartbeat"]),
         ("Данные", f"Yahoo, {cfg['live']['yahoo_delay_note'].lower()}", "warn", HELP["feed"]),
         ("Профиль live", f"{live['name']} · {live['profile_id'][:8]}", None, HELP["profile"]),
-        ("Ожидает", pending["name"] if pending else "нет", "warn" if pending else None, HELP["pending"]),
+        ("Следующий профиль live", pending["name"] if pending else "без изменений", "warn" if pending else None, HELP["pending"]),
         ("Профиль бэктеста", f"{active['name']} · {active['profile_id'][:8]}", None, HELP["bt_profile"]),
     ]
     st.html(
